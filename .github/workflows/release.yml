@@ -225,4 +225,4 @@ jobs:
           } > "$notes"
           cat "$notes" >> "$GITHUB_STEP_SUMMARY"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "VKS Terminal $VERSION" --notes-file "$notes" "$dist"/*
+            --title "VKS Terminal v$VERSION" --notes-file "$notes" "$dist"/*
