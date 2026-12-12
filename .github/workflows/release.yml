@@ -7,9 +7,10 @@
 #   add-on  <version> in the catalog (tags <version> and stable), addonrepository.yaml and
 #           supervisor-service.yaml
 # The add-on goes into the catalog only once every image has passed and the portal has built. The
-# GitHub release, made last, carries the zip, install-plugin, install-addon, addonrepository.yaml,
-# supervisor-service.yaml, vks-terminal-auth's archive and their SHA256SUMS. A version with a GitHub release is not released again; a run that failed before
-# it can be run again.
+# GitHub release, made last, carries the zip, install-plugin, install-addon, their PowerShell
+# versions for Windows (install-plugin.ps1 and install-addon.ps1), addonrepository.yaml,
+# supervisor-service.yaml, vks-terminal-auth's archive and their SHA256SUMS. A version with a GitHub
+# release is not released again; a run that failed before it can be run again.
 name: Release
 
 on:
@@ -201,13 +202,19 @@ jobs:
             sed "s/^release_version=\$/release_version=$VERSION/" "$f" > "$dist/${f##*/}"
             grep -qx "release_version=$VERSION" "$dist/${f##*/}"
           done
+          # Their PowerShell versions, for Windows, the same way.
+          q="'"
+          for f in portal/install-plugin.ps1 addon/install-addon.ps1; do
+            sed "s/^\\\$ReleaseVersion = $q$q\$/\\\$ReleaseVersion = $q$VERSION$q/" "$f" > "$dist/${f##*/}"
+            grep -qxF "\$ReleaseVersion = '$VERSION'" "$dist/${f##*/}"
+          done
           (cd "$dist" && sha256sum -- * > SHA256SUMS)
           catalog=$PULL/vks-terminal/catalog
           notes=$RUNNER_TEMP/notes.md
           {
             echo "VKS Terminal $VERSION. Install the parts of one version together."
             echo
-            echo "- **Quickstart:** a vSphere administrator runs \`install-addon\`, and a provider administrator runs \`install-plugin\`; each asks for what it needs (see the README). Use one way per Supervisor: \`install-addon\` refuses a second."
+            echo "- **Quickstart:** a vSphere administrator runs \`install-addon\`, and a provider administrator runs \`install-plugin\`; each asks for what it needs (see the README). Use one way per Supervisor: \`install-addon\` refuses a second. On Windows, \`install-addon.ps1\` and \`install-plugin.ps1\` do the same in PowerShell 5.1 or 7."
             echo "- **Portal plugin:** \`vks-terminal-$VERSION.zip\`, which \`install-plugin\` downloads and installs."
             echo "- **Add-on:** package \`vks-terminal.$DOMAIN\` $VERSION in \`$catalog\` ($(imgpkg tag resolve -i "$catalog:$VERSION" | grep -o 'sha256:[0-9a-f]*' | head -n 1)). \`supervisor-service.yaml\` is the Supervisor Service that turns it on for every cluster; \`addonrepository.yaml\` registers the catalog for the per-vSphere-Namespace way. \`install-addon\` installs either."
             echo "- **Toolbox images:**"

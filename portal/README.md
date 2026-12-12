@@ -27,6 +27,12 @@ zip, such as [one you built](#build-the-plugin).
    curl -fsSL https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-plugin | bash
    ```
 
+   or from Windows, in PowerShell 5.1 or 7:
+
+   ```powershell
+   irm https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-plugin.ps1 | iex
+   ```
+
    Or download `install-plugin` first, read it, and run `bash install-plugin`. It asks for VCF
    Automation's address, your provider API token and the organizations to publish to (Enter for
    every one), and before it changes anything. Options answer in advance, after `bash -s --` when
@@ -47,6 +53,13 @@ The script adds these settings to the plugin (`assets/config.json`), uploads it 
 Automation's provider API (`/cloudapi/extensions/ui`), and replaces an installed VKS Terminal.
 `bash install-plugin --help` lists every option. The copy in this folder installs the version in
 [`../VERSION`](../VERSION) from its GitHub release, or the zip you give it.
+[`install-plugin.ps1`](install-plugin.ps1) is the same in PowerShell, with the options spelled
+`-Vcfa`, `-Org`, `-AllOrgs`, `-Ca`, `-Yes`, `-PodVcfa`, `-Remove` and `-Help`. Downloaded with
+`irm`, it takes them this way:
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-plugin.ps1))) -Org my-org
+```
 
 ## Change its settings
 
@@ -60,6 +73,8 @@ The toolbox image is not a plugin setting: it comes from each cluster's add-on.
 ```bash
 bash install-plugin --remove
 ```
+
+or, in PowerShell, `install-plugin.ps1 -Remove`.
 
 ## Build the plugin
 
@@ -102,7 +117,7 @@ environment.
 | --- | --- |
 | `.npmrc` | Refuses a Node.js older than 22.14, and install scripts |
 | `.prettierrc.json` | The formatting `npm run format` applies |
-| `install-plugin` | Installs, publishes or removes the plugin |
+| `install-plugin`, `install-plugin.ps1` | Installs, publishes or removes the plugin, from bash or from PowerShell |
 | `public/assets/terminal.svg` | The menu icon, Clarity's `terminal` |
 | `public/manifest.json` | The plugin's manifest (extension point `navigation:primary`) |
 | `src/app/cluster-list.component.ts` | The cluster list |

@@ -48,7 +48,16 @@ pipe: never on a command line or in a file. A session token from a reply reaches
 has nothing but a token's characters. `install-addon` ends its vCenter session when it exits. Both
 ask before they change anything, and `--yes` answers those questions.
 
-With `--ca`, a script trusts that CA only. Without it:
+`install-plugin.ps1` and `install-addon.ps1`, for Windows, ask the same questions and make the same
+checks in PowerShell. They read the secret with `Read-Host -AsSecureString`, or from
+`VCFA_PROVIDER_TOKEN` or `VSPHERE_PASSWORD`, and make their requests with .NET in their own
+process, starting no other program, so secrets and session tokens stay in memory: never on a
+command line or in a file. Piped to `iex`, each runs in a script block of its own: a download cut
+short does not parse, so nothing runs, and it leaves no variables in your session. A secret you set
+in the environment is in that session, which is yours: set it only in a session you close, or let
+the installer ask. Their options are spelled `-Ca`, `-Yes` and so on.
+
+With `--ca` (`-Ca`), a script trusts that CA only. Without it:
 
 - `install-plugin` takes the root CA VCF Automation sends, which toolbox pods then trust too. If VCF
   Automation sends none and the machine trusts its certificate, that is taken for a public CA, and
