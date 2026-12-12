@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/b-team-hq/vks-terminal/auth/internal/kubectl"
-	"github.com/b-team-hq/vks-terminal/auth/internal/safefile"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/kubectl"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/safefile"
 )
 
 // Dir is the state directory.

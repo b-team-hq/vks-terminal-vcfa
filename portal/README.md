@@ -17,14 +17,14 @@ works.
 
 ## Install the plugin
 
-Use `install-plugin` from a [GitHub release](https://github.com/b-team-hq/vks-terminal/releases):
+Use `install-plugin` from a [GitHub release](https://github.com/b-team-hq/vks-terminal-vcfa/releases):
 it downloads that release's zip and checks it against the release's `SHA256SUMS`. Or give it a
 zip, such as [one you built](#build-the-plugin).
 
 1. As a provider administrator:
 
    ```bash
-   curl -fsSL https://github.com/b-team-hq/vks-terminal/releases/latest/download/install-plugin | bash
+   curl -fsSL https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-plugin | bash
    ```
 
    Or download `install-plugin` first, read it, and run `bash install-plugin`. It asks for VCF

@@ -6,9 +6,9 @@ import (
 	"io"
 	"time"
 
-	"github.com/b-team-hq/vks-terminal/auth/internal/kubectl"
-	"github.com/b-team-hq/vks-terminal/auth/internal/login"
-	"github.com/b-team-hq/vks-terminal/auth/internal/settings"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/kubectl"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/login"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/settings"
 )
 
 // credential prints a client certificate for the VKS cluster in the signed-in user's name and VCF

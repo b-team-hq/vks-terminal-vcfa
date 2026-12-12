@@ -29,6 +29,9 @@ defaults:
     shell: bash
 
 env:
+  # The images and the catalog keep vks-terminal/, the repository's name until it became
+  # vks-terminal-vcfa: Supervisors registered the catalog at that path, and a registration cannot
+  # change, and vks-terminal-vcenter's users run the same toolbox images.
   REPOSITORY: ghcr.io/${{ github.repository_owner }}/vks-terminal/vks-terminal
   AUTH: ghcr.io/${{ github.repository_owner }}/vks-terminal/vks-terminal-auth
   PULL: ghcr.io/${{ github.repository_owner }}

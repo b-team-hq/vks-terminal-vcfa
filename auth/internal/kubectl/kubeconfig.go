@@ -2,7 +2,7 @@
 // writes, and the ExecCredential that credential prints as kubectl's credential plugin.
 package kubectl
 
-import "github.com/b-team-hq/vks-terminal/auth/internal/settings"
+import "github.com/b-team-hq/vks-terminal-vcfa/auth/internal/settings"
 
 // NewConfig is the kubeconfig setup writes, with two contexts that act as the signed-in user:
 //

@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/b-team-hq/vks-terminal/auth/internal/kubectl"
-	"github.com/b-team-hq/vks-terminal/auth/internal/settings"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/kubectl"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/settings"
 )
 
 // pinnipedLogin trades the cluster's JWT for a client certificate. The request carries no other

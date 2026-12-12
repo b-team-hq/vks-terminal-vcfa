@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/b-team-hq/vks-terminal/auth/internal/state"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/state"
 )
 
 var testNow = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)

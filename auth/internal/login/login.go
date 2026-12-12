@@ -11,8 +11,8 @@ package login
 import (
 	"net/http"
 
-	"github.com/b-team-hq/vks-terminal/auth/internal/kubectl"
-	"github.com/b-team-hq/vks-terminal/auth/internal/settings"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/kubectl"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/settings"
 )
 
 // HTTPDoer sends a request: an *http.Client, or a test server's.
