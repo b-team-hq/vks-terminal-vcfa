@@ -17,7 +17,9 @@ VKS 3.7 and later accept next to their built-in one.
 With both, neither way controls a cluster's add-on, so `install-addon` refuses the second.
 `--status` shows which way a Supervisor has, and `--remove` takes it off. Installing by hand checks
 nothing: run `--status` first. `install-addon` needs a vSphere administrator, and bash, curl, jq,
-openssl and unzip; `--help` lists its options.
+openssl and unzip; `--help` lists its options. On Windows,
+[`install-addon.ps1`](install-addon.ps1) does the same in PowerShell 5.1 or 7, with the options
+spelled `-Status`, `-PerNamespace`, `-Enable NS` and so on.
 
 The Supervisor Service is not signed, so vCenter installs it as unverified, once the script has
 asked. Every cluster runs the service's version: a later release's `install-addon` upgrades the

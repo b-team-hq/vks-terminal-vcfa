@@ -19,16 +19,29 @@ Needs VCF 9.1.2 or later with VKS 3.7 or later, and a Supervisor and clusters th
    curl -fsSL https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-addon | bash
    ```
 
+   or from Windows, in PowerShell:
+
+   ```powershell
+   irm https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-addon.ps1 | iex
+   ```
+
 2. A provider administrator installs the portal plugin:
 
    ```bash
    curl -fsSL https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-plugin | bash
    ```
 
+   or from Windows, in PowerShell:
+
+   ```powershell
+   irm https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-plugin.ps1 | iex
+   ```
+
 3. Users reload the tenant portal and [open a terminal](#open-a-terminal).
 
 Each script asks for what it needs, and asks before it changes anything. To leave a cluster out,
-label it `vks-terminal=disabled`.
+label it `vks-terminal=disabled`. From macOS or Linux they need bash, curl, jq, openssl, unzip and
+zip; on Windows, PowerShell 5.1 or 7.
 
 > **One way per Supervisor.** Use the quickstart or the
 > [per-vSphere-Namespace way](#other-ways-to-set-it-up) on a Supervisor, never both.
@@ -46,8 +59,14 @@ unsigned Supervisor Service:
 | 3 | Whoever manages a cluster | [Turn it on for the cluster](addon/README.md#turn-it-on-for-a-cluster) |
 
 To switch ways, remove the current one first with `install-addon --remove`. Piped from curl, options
-go after `bash -s --`; `--help` lists them. [addon/README.md](addon/README.md) has the details,
-including using your own registry.
+go after `bash -s --`; `--help` lists them. In PowerShell they are the same, spelled `-PerNamespace`,
+`-Remove` and so on, and passed to the downloaded script this way:
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-addon.ps1))) -PerNamespace
+```
+
+[addon/README.md](addon/README.md) has the details, including using your own registry.
 
 ## Open a terminal
 
@@ -115,7 +134,7 @@ version is released once.
    | 1 | `vks-terminal-auth:<version>`, checked and built |
    | 2 | The toolbox images `vks-terminal:<minor>-<version>`, each built with that vks-terminal-auth (by digest) and tested |
    | 3 | The add-on, into the catalog, once every image has passed and the plugin has built |
-   | 4 | The GitHub release: the plugin zip, `install-plugin` and `install-addon` (each set to download that release's files), `supervisor-service.yaml`, `addonrepository.yaml`, vks-terminal-auth's archive and `SHA256SUMS` |
+   | 4 | The GitHub release: the plugin zip, `install-plugin` and `install-addon` and their PowerShell versions `install-plugin.ps1` and `install-addon.ps1` (each set to download that release's files), `supervisor-service.yaml`, `addonrepository.yaml`, vks-terminal-auth's archive and `SHA256SUMS` |
 
    If a run fails for a reason outside the code, such as a registry outage, run it again with
    **Re-run failed jobs**. A fault in the code needs a new version: fix it, and release the next.
