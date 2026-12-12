@@ -7,9 +7,9 @@ import (
 	"io"
 	"os"
 
-	"github.com/b-team-hq/vks-terminal/auth/internal/kubectl"
-	"github.com/b-team-hq/vks-terminal/auth/internal/safefile"
-	"github.com/b-team-hq/vks-terminal/auth/internal/settings"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/kubectl"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/safefile"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/settings"
 )
 
 // setup writes the kubeconfig (kubectl.NewConfig) with mode 0600. One that exists already is kept

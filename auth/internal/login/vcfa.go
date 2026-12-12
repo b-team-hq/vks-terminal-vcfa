@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/b-team-hq/vks-terminal/auth/internal/settings"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/settings"
 )
 
 // clusterToken asks VCF Automation, with the portal session token, for a JWT for the cluster: a

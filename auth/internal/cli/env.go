@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/b-team-hq/vks-terminal/auth/internal/login"
-	"github.com/b-team-hq/vks-terminal/auth/internal/state"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/login"
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/state"
 )
 
 // Env holds where the commands read and write, so that tests can point them elsewhere.

@@ -16,13 +16,13 @@ Needs VCF 9.1.2 or later with VKS 3.7 or later, and a Supervisor and clusters th
 1. A vSphere administrator turns the add-on on for every VKS cluster:
 
    ```bash
-   curl -fsSL https://github.com/b-team-hq/vks-terminal/releases/latest/download/install-addon | bash
+   curl -fsSL https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-addon | bash
    ```
 
 2. A provider administrator installs the portal plugin:
 
    ```bash
-   curl -fsSL https://github.com/b-team-hq/vks-terminal/releases/latest/download/install-plugin | bash
+   curl -fsSL https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-plugin | bash
    ```
 
 3. Users reload the tenant portal and [open a terminal](#open-a-terminal).
@@ -79,6 +79,11 @@ within one version it never does.
 
 `portal/package.json`, `portal/package-lock.json` and `portal/public/manifest.json` repeat the
 version, and the portal's build refuses to run if they differ from `VERSION`.
+
+This repository was `b-team-hq/vks-terminal` until 0.9.0, and is now `vks-terminal-vcfa`, beside
+[vks-terminal-vcenter](https://github.com/b-team-hq/vks-terminal-vcenter). GitHub redirects the
+old name, so earlier links and quickstart commands keep working. The images and the catalog keep
+their `ghcr.io/b-team-hq/vks-terminal/` paths.
 
 ## Release a version
 
