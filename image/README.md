@@ -50,8 +50,9 @@ from inside:
 | [`tests/shell.yaml`](tests/shell.yaml) | What a user's shell needs and shows: the login shell's first lines, `toolbox-info`, bash completion, and the commands the page's shell command uses |
 | [`tests/start.yaml`](tests/start.yaml) | What `toolbox-start` leaves: the CA bundle, kubectl's context, the environment, and that the image is for its tag's Kubernetes version |
 
-The image then starts once more without its writable volumes, and must say `vks-terminal: install
-failed`.
+The image then starts twice more, without its writable volumes and with settings whose cluster CA
+is not a certificate ([`tests/bad-settings`](tests/bad-settings)), and must say `vks-terminal:
+install failed` each time.
 
 ## Build with a published vks-terminal-auth
 

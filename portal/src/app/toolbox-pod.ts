@@ -9,9 +9,10 @@ import {
   podState,
   toolboxName,
   toolboxObjects,
+  toolboxOutdated,
   toolboxUser,
 } from './toolbox-objects';
-import type { Vcfa, VsphereNamespace } from './vcfa';
+import { type Vcfa, type VsphereNamespace, message } from './vcfa';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -141,6 +142,24 @@ export class ToolboxPod {
     }
   }
 
+  /**
+   * Why the user's pod is out of date (toolboxOutdated), or '' if it is not, or if that cannot be
+   * told now: it is only advice.
+   */
+  async outdated(): Promise<string> {
+    try {
+      const pod = await this.owned();
+      const [cluster, addon, settings] = await Promise.all([
+        this.vcfa.cluster(this.ns, this.cluster),
+        this.vcfa.addon(this.ns, this.cluster),
+        this.vcfa.settings(),
+      ]);
+      return pod && addon ? toolboxOutdated(pod, addon, cluster, settings.registry) : '';
+    } catch {
+      return '';
+    }
+  }
+
   private async waitGone(progress: Progress): Promise<void> {
     const { ns, name } = this;
     for (let i = 0; i < 120; i++) {
@@ -161,6 +180,7 @@ export class ToolboxPod {
     let lastState = '';
     let shown = 0;
     let first = true;
+    let logError = '';
     for (const end = Date.now() + 20 * 60_000; Date.now() < end; first = false) {
       progress.alive();
       const pod = await this.vcfa.pod(ns, name);
@@ -185,9 +205,16 @@ export class ToolboxPod {
         throw new Error(`Toolbox pod ${name} cannot start: ${state}.${pull}`);
       }
       if (pod.status?.phase === 'Running') {
-        const lines = (await this.vcfa.podLog(ns, name).catch(() => ''))
-          .split('\n')
-          .filter((l, i, a) => l || i < a.length - 1);
+        const log = await this.vcfa.podLog(ns, name).catch((e: unknown) => {
+          // Shown once: without the log the page cannot tell when the toolbox is ready.
+          const why = `Cannot read the log of pod ${name}: ${message(e)}`;
+          if (why !== logError) {
+            progress.note(why);
+            logError = why;
+          }
+          return '';
+        });
+        const lines = log.split('\n').filter((l, i, a) => l || i < a.length - 1);
         progress.alive();
         if (first && lines.includes(READY_LINE)) {
           return;

@@ -1,6 +1,13 @@
 import { Component, OnInit, inject, output, signal } from '@angular/core';
 import type { PodObject } from './kubernetes-objects';
-import { TOOLBOX_SELECTOR, kubernetesMinor, podState, usersToolboxes } from './toolbox-objects';
+import type { PluginSettings } from './plugin-settings';
+import {
+  TOOLBOX_SELECTOR,
+  kubernetesMinor,
+  podState,
+  toolboxOutdated,
+  usersToolboxes,
+} from './toolbox-objects';
 import { AddonSettings, Vcfa, VksCluster, VsphereNamespace, message } from './vcfa';
 import { VERSION } from './version';
 
@@ -17,7 +24,10 @@ interface Row {
    */
   addon?: AddonSettings | null;
   addonError?: string;
+  /** The user's toolbox pod's state; 'unknown' if the pods could not be listed. */
   toolbox?: string;
+  /** The toolbox cell's tooltip: why it is unknown, or out of date. */
+  toolboxTitle?: string;
   note?: string;
 }
 
@@ -76,7 +86,7 @@ interface Row {
                 <td>{{ c.version }}</td>
                 <td>{{ c.phase || '?' }}</td>
                 <td [title]="addonTitle(r, c)">{{ addonText(r) }}</td>
-                <td>{{ r.toolbox || 'not created yet' }}</td>
+                <td [title]="r.toolboxTitle ?? ''">{{ r.toolbox || 'not created yet' }}</td>
                 <td>
                   <button type="button" class="btn btn-sm btn-primary"
                     [disabled]="!c.ready || r.addon === null" [title]="openTitle(r, c)"
@@ -115,9 +125,26 @@ export class ClusterListComponent implements OnInit {
     this.loading.set(true);
     this.error.set('');
     try {
-      const [namespaces, user] = await Promise.all([this.vcfa.namespaces(), this.vcfa.userName()]);
-      const perNamespace = await Promise.all(namespaces.map((ns) => this.namespaceRows(ns, user)));
-      this.rows.set(perNamespace.flat());
+      const [{ namespaces, failed }, user, settings] = await Promise.all([
+        this.vcfa.namespaces(),
+        this.vcfa.userName(),
+        // Only to tell whether a toolbox is out of date.
+        this.vcfa.settings().catch(() => undefined),
+      ]);
+      const perNamespace = await Promise.all(
+        namespaces.map((ns) => this.namespaceRows(ns, user, settings)),
+      );
+      // A project whose vSphere Namespaces could not be listed gets a row that says so, rather
+      // than seeming to have none.
+      const unread: Row[] = failed.map((f) => ({
+        ns: { name: '', project: f.project, phase: '', endpoint: '' },
+        note: `Could not list its vSphere Namespaces: ${f.error}`,
+      }));
+      this.rows.set(
+        [...unread, ...perNamespace.flat()].sort((a, b) =>
+          a.ns.project.localeCompare(b.ns.project),
+        ),
+      );
     } catch (e) {
       this.error.set(message(e));
     } finally {
@@ -126,7 +153,11 @@ export class ClusterListComponent implements OnInit {
   }
 
   /** A vSphere Namespace's rows: one per cluster, or one saying why there are none. */
-  private async namespaceRows(ns: VsphereNamespace, user: string): Promise<Row[]> {
+  private async namespaceRows(
+    ns: VsphereNamespace,
+    user: string,
+    settings?: PluginSettings,
+  ): Promise<Row[]> {
     if (!ns.endpoint) {
       return [{ ns, note: `Not ready (${ns.phase || 'no endpoint'})` }];
     }
@@ -135,31 +166,57 @@ export class ClusterListComponent implements OnInit {
         this.vcfa.clusters(ns),
         this.vcfa.pods(ns, TOOLBOX_SELECTOR).then(
           (p) => usersToolboxes(p, user),
-          () => new Map<string, PodObject>(),
+          (e: unknown) => `Could not list the toolbox pods: ${message(e)}`,
         ),
       ]);
       if (clusters.length === 0) {
         return [{ ns, note: 'No VKS clusters' }];
       }
       return Promise.all(
-        clusters.map((cluster) => this.clusterRow(ns, cluster, toolboxes.get(cluster.name))),
+        clusters.map((cluster) =>
+          this.clusterRow(
+            ns,
+            cluster,
+            typeof toolboxes === 'string' ? toolboxes : toolboxes.get(cluster.name),
+            settings,
+          ),
+        ),
       );
     } catch (e) {
       return [{ ns, note: message(e) }];
     }
   }
 
-  /** A cluster's row: its add-on, read now, and the state of the user's toolbox pod, if any. */
+  /**
+   * A cluster's row: its add-on, read now, and the state of the user's toolbox pod, if any (TOOLBOX
+   * is why the pods could not be listed, if they could not), and whether it is out of date.
+   */
   private async clusterRow(
     ns: VsphereNamespace,
     cluster: VksCluster,
-    toolbox?: PodObject,
+    toolbox?: PodObject | string,
+    settings?: PluginSettings,
   ): Promise<Row> {
-    const row: Row = { ns, cluster, toolbox: toolbox ? podState(toolbox) : undefined };
+    const row: Row = { ns, cluster };
+    if (typeof toolbox === 'string') {
+      row.toolbox = 'unknown';
+      row.toolboxTitle = toolbox;
+    } else if (toolbox) {
+      row.toolbox = podState(toolbox);
+    }
     try {
       row.addon = (await this.vcfa.addon(ns, cluster.name)) ?? null;
     } catch (e) {
       row.addonError = message(e);
+    }
+    if (toolbox && typeof toolbox !== 'string' && row.addon && settings) {
+      const why = toolboxOutdated(toolbox, row.addon, cluster, settings.registry);
+      if (why) {
+        row.toolbox += ' (out of date)';
+        row.toolboxTitle =
+          `Out of date: ${why}. It keeps working; ` +
+          'open the terminal and Recreate toolbox to update it (its files and shell are lost).';
+      }
     }
     return row;
   }

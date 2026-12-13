@@ -70,6 +70,13 @@ class Superseded extends Error {}
         </div>
       </div>
     }
+    @if (outdatedNote()) {
+      <div class="alert alert-sm alert-warning" role="alert">
+        <div class="alert-items">
+          <div class="alert-item static"><span class="alert-text">{{ outdatedNote() }}</span></div>
+        </div>
+      </div>
+    }
     @if (tokenNote()) {
       <div class="alert alert-sm alert-warning" role="alert">
         <div class="alert-items">
@@ -92,6 +99,8 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
    * Why kubectl context portal:<vSphere Namespace> in the toolbox pod is not current, if it is not.
    */
   readonly tokenNote = signal('');
+  /** Why the toolbox pod is out of date, if it is: it keeps running until the user recreates it. */
+  readonly outdatedNote = signal('');
   @ViewChild('screen', { static: true }) private screen!: ElementRef<HTMLElement>;
   private term!: Terminal;
   private fit = new FitAddon();
@@ -246,6 +255,7 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
     this.status.set('');
     this.sessionToken.reset();
     this.tokenNote.set('');
+    this.outdatedNote.set('');
     try {
       const pod = await ToolboxPod.of(this.vcfa, ns, cluster.name);
       const progress = this.progress(run);
@@ -257,6 +267,14 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
       await pod.waitReady(progress);
       this.connect(run, ns, pod.name, shellName(pod.user));
       void this.sessionToken.send(ns, pod.name, 0, () => run === this.run);
+      void pod.outdated().then((why) => {
+        if (why && run === this.run) {
+          this.outdatedNote.set(
+            `Your toolbox is out of date: ${why}. It keeps working as it is; ` +
+              'Recreate toolbox to update it (its files and shell are lost).',
+          );
+        }
+      });
     } catch (e) {
       if (e instanceof Superseded) {
         return;

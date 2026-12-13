@@ -30,6 +30,7 @@ export interface ClusterObject {
 }
 export interface PodObject {
   metadata: Meta;
+  spec?: { containers?: { name?: string; image?: string }[] };
   status?: {
     phase?: string;
     reason?: string;
