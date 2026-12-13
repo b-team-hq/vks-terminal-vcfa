@@ -30,7 +30,7 @@ try {
 [CmdletBinding(PositionalBinding = $false)]
 param(
   [switch]$EveryCluster, [switch]$PerNamespace, [string[]]$Enable, [switch]$Status, [switch]$Remove,
-  [string]$VCenter, [string]$User, [string]$Supervisor, [string]$Ca, [string]$Files, [switch]$Yes,
+  [string]$VCenter, [string]$User, [string]$Supervisor, [string]$Ca, [string]$Files, [string]$Registry, [switch]$Yes,
   [switch]$Help
 )
 Set-StrictMode -Version 1
@@ -64,6 +64,9 @@ usage: install-addon.ps1 [options] [-EveryCluster]
                           or vCenter's own root CA once you have checked its fingerprint)
   -Files DIR              supervisor-service.yaml or addonrepository.yaml from DIR (default: this
                           release's, checked against its SHA256SUMS)
+  -Registry REGISTRY      a private registry with a copy of this release (see docs/air-gap.md), such
+                          as registry.example.com: the Supervisor and the clusters fetch the add-on
+                          catalog from REGISTRY/<path> instead of ghcr.io/<owner>/<path>
   -Yes                    answer yes to every question, except whether to trust a CA
 
 Downloaded with irm, it takes options this way:
@@ -458,6 +461,18 @@ if ($file -and $Files) {
 } elseif ($file) {
   if (-not $version) { Stop-Install 'which release? Use the install-addon.ps1 of a GitHub release, or pass -Files DIR' }
   $fileBytes = Get-ReleaseFile $file
+}
+# With -Registry, the catalog's address on the private registry: the same path, without ghcr.io and
+# its owner. Its tag (stable) is the one the air-gap steps push the catalog to.
+$registryHost = $Registry -replace '/$', ''
+if ($registryHost -and $registryHost -cnotmatch '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)*$') {
+  Stop-Install '-Registry must look like registry.example.com[:port][/path], in lower case'
+}
+if ($file -and $registryHost) {
+  $text = [Text.Encoding]::UTF8.GetString($fileBytes) -creplace 'ghcr[.]io/[a-z0-9]([-a-z0-9]*[a-z0-9])?/', "$registryHost/"
+  if (-not $text.Contains("$registryHost/vks-terminal/catalog:")) { Stop-Install "$file names no add-on catalog to fetch from $registryHost" }
+  $fileBytes = (New-Object Text.UTF8Encoding $false).GetBytes($text)
+  Write-Step "The add-on catalog: $registryHost/vks-terminal/catalog"
 }
 
 # --- Trust: -Ca, this machine's CAs, or the root CA in vCenter's own CA list ----------------------

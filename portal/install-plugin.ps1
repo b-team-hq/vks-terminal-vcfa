@@ -26,7 +26,7 @@ try {
 & {
 [CmdletBinding(PositionalBinding = $false)]
 param(
-  [string]$Vcfa, [string[]]$Org, [switch]$AllOrgs, [string]$Ca, [string]$PodVcfa, [switch]$Remove,
+  [string]$Vcfa, [string[]]$Org, [switch]$AllOrgs, [string]$Ca, [string]$PodVcfa, [string]$Registry, [switch]$Remove,
   [switch]$Yes, [switch]$Help, [Parameter(Position = 0)][string]$Plugin
 )
 Set-StrictMode -Version 1
@@ -50,6 +50,9 @@ usage: install-plugin.ps1 [options] [-Org ORG[,ORG...] | -AllOrgs] [-Plugin ZIP]
                           too (default: the root CA of its certificate, once you have checked its
                           fingerprint)
   -PodVcfa URL            VCF Automation's address for toolbox pods (default: the portal's)
+  -Registry REGISTRY      a private registry with a copy of this release (see docs/air-gap.md), such
+                          as registry.example.com: toolbox pods pull ghcr.io/<owner>/<path> from
+                          REGISTRY/<path> instead, by the same digest (default: ghcr.io)
   -Remove                 delete the plugin
   -Yes                    answer yes to every question, except whether to trust a CA
   -Plugin ZIP             the plugin (default: this release's, checked against its SHA256SUMS)
@@ -421,6 +424,10 @@ foreach ($o in $orgs) {
 }
 $podUrl = $PodVcfa -replace '/$', ''
 if ($podUrl -and $podUrl -cnotmatch $address) { Stop-Install '-PodVcfa must look like https://host[:port]' }
+$registryHost = $Registry -replace '/$', ''
+if ($registryHost -and $registryHost -cnotmatch '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)*$') {
+  Stop-Install '-Registry must look like registry.example.com[:port][/path], in lower case'
+}
 $caCerts = $null
 if ($Ca) { $caCerts = Read-CaFile $Ca }
 
@@ -536,6 +543,7 @@ if ($mode -eq 'remove') {
   $config = [ordered]@{}
   if ($podUrl) { $config.vcfaUrl = $podUrl }
   if ($caCerts) { $config.ca = ($caCerts | ForEach-Object { ConvertTo-Pem $_ }) -join '' }
+  if ($registryHost) { $config.registry = $registryHost }
   $buffer = New-Object IO.MemoryStream
   $buffer.Write($zip, 0, $zip.Length)
   $buffer.Position = 0

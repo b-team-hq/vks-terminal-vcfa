@@ -1,7 +1,8 @@
 #!/bin/bash
 # install-plugin: install the VKS Terminal portal plugin in VCF Automation and publish it to
 # organizations, as a provider administrator. It adds this environment's settings to the plugin
-# first (assets/config.json: the CA, and the address toolbox pods reach VCF Automation at), and
+# first (assets/config.json: the CA, the address toolbox pods reach VCF Automation at, and the
+# private registry, if any, they pull their image from), and
 # replaces an installed VKS Terminal. It asks before it changes anything, and for whatever it is
 # not given.
 #
@@ -31,6 +32,9 @@ usage: install-plugin [options] [--org ORG ... | --all-orgs] [PLUGIN_ZIP]
                         too (default: the root CA VCF Automation sends, once you have checked its
                         fingerprint)
   --pod-vcfa URL        VCF Automation's address for toolbox pods (default: the portal's)
+  --registry REGISTRY   a private registry with a copy of this release (see docs/air-gap.md), such
+                        as registry.example.com: toolbox pods pull ghcr.io/<owner>/<path> from
+                        REGISTRY/<path> instead, by the same digest (default: ghcr.io)
   --resolve HOST:443:IP passed to curl, for a name this machine cannot resolve
   --remove              delete the plugin
   --yes                 answer yes to every question, except whether to trust a CA
@@ -153,7 +157,7 @@ poll() { local n=$1 s=$2; shift 2; until "$@"; do n=$((n - 1)); [ "$n" -gt 0 ] |
 # --- End of the common part ---------------------------------------------------------------------
 
 # --- Options -------------------------------------------------------------------------------------
-vcfa=; ca=; pod_vcfa=; zipfile=; mode=install; all_orgs=; yes=
+vcfa=; ca=; pod_vcfa=; registry=; zipfile=; mode=install; all_orgs=; yes=
 bearer=${VCFA_ACCESS_TOKEN:-}; token=${VCFA_PROVIDER_TOKEN:-}
 unset VCFA_ACCESS_TOKEN VCFA_PROVIDER_TOKEN   # nothing this runs needs them
 orgs=(); resolves=(); curlopts=(--proto '=https')
@@ -165,6 +169,7 @@ while [ $# -gt 0 ]; do
     --all-orgs) all_orgs=1 ;;
     --ca) need "$1" "${2:-}"; ca=$2; shift ;;
     --pod-vcfa) need "$1" "${2:-}"; pod_vcfa=${2%/}; shift ;;
+    --registry) need "$1" "${2:-}"; registry=${2%/}; shift ;;
     --resolve) need "$1" "${2:-}"; curlopts+=(--resolve "$2"); resolves+=("$2"); shift ;;
     --remove) mode=remove ;;
     --yes) yes=1 ;;
@@ -190,6 +195,8 @@ for org in "${orgs[@]+"${orgs[@]}"}"; do
 done
 [ -z "$pod_vcfa" ] || [[ $pod_vcfa =~ $address ]] || die "--pod-vcfa must look like https://host[:port]"
 if [ -n "$ca" ] && ! grep -qs 'BEGIN CERTIFICATE' "$ca"; then die "--ca $ca is not a PEM certificate file"; fi
+[ -z "$registry" ] || [[ $registry =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)*$ ]] ||
+  die "--registry must look like registry.example.com[:port][/path], in lower case"
 
 work=$(mktemp -d)
 mkdir "$work/none"   # an empty CA folder: with it as --capath, curl trusts the --cacert CA only
@@ -299,8 +306,8 @@ if [ "$mode" = remove ]; then echo "Removed $plugin_name."; exit 0; fi
 unfinished="$plugin_name is not installed now"
 cp "$zipfile" "$work/plugin.zip"
 mkdir -p "$work/add/assets"
-jq -n --arg vcfaUrl "$pod_vcfa" --arg ca "$(if [ -n "$ca" ]; then cat "$ca"; fi)" \
-  '{vcfaUrl: $vcfaUrl, ca: $ca} | with_entries(select(.value != ""))' > "$work/add/assets/config.json"
+jq -n --arg vcfaUrl "$pod_vcfa" --arg ca "$(if [ -n "$ca" ]; then cat "$ca"; fi)" --arg registry "$registry" \
+  '{vcfaUrl: $vcfaUrl, ca: $ca, registry: $registry} | with_entries(select(.value != ""))' > "$work/add/assets/config.json"
 (cd "$work/add" && zip -q -X "$work/plugin.zip" assets/config.json)
 size=$(wc -c < "$work/plugin.zip" | tr -d ' ')
 info "Registering $plugin_name $new"
