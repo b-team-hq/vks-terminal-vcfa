@@ -612,7 +612,8 @@ try {
 } finally {
   # End the session the provider API token was exchanged for.
   if ($run.ownSession) {
-    try { [void](Invoke-Https DELETE "$url/cloudapi/1.0.0/sessions/current" $vcfaTrust @{ Authorization = "Bearer $($run.bearer)"; Accept = 'application/json;version=9.1.0' } -Timeout 30) } catch { }
+    # Best effort, as install-addon.ps1 ends its vCenter session: a failed call is a reply, not an error.
+    [void](Invoke-Https DELETE "$url/cloudapi/1.0.0/sessions/current" $vcfaTrust @{ Authorization = "Bearer $($run.bearer)"; Accept = 'application/json;version=9.1.0' } -Timeout 30)
     $run.bearer = ''
   }
 }
