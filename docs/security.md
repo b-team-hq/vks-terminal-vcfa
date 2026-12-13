@@ -31,6 +31,15 @@ in the vSphere Namespace can reach another user's pod with kubectl, and what it 
 | The user's portal session token | From when the user connects until an hour at most after they leave | Whatever the user can, anywhere in VCF Automation, not only in this vSphere Namespace |
 | A cluster certificate in the user's name | Ten minutes at most | Whatever the user can in that cluster |
 
+What the page does check is that the pod it gives the session token to is the user's toolbox, and
+not one someone else made under the user's name: the annotation that names the user proves
+nothing, since whoever creates a pod sets it. Before each token, the page checks the pod's UID,
+image (by digest), container, volumes and ConfigMap ([the toolbox
+pod](architecture.md#the-toolbox-pod)), so a pod made to collect the token, or a ConfigMap changed
+to send it elsewhere, gets nothing. That stops a pod put in a user's way; it cannot stop someone
+who may exec into pods from reading what a genuine toolbox holds. Where that matters, give each
+user a vSphere Namespace of their own.
+
 ## Nothing secret in the plugin
 
 `assets/config.json` holds the CA certificate and, if given, VCF Automation's address for pods. The

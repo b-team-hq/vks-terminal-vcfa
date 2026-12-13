@@ -7,6 +7,7 @@ import {
   READY_LINE,
   STUCK,
   podState,
+  toolboxMismatch,
   toolboxName,
   toolboxObjects,
   toolboxUser,
@@ -24,6 +25,12 @@ export interface Progress {
 }
 
 export class ToolboxPod {
+  /** The image this plugin runs the user's toolbox from, and the settings it gives it, once known. */
+  private image = '';
+  private settingsData: Record<string, string> = {};
+  /** The UID of the pod waitReady checked, which alone gets the user's session token. */
+  private uid = '';
+
   private constructor(
     private readonly vcfa: Vcfa,
     readonly ns: VsphereNamespace,
@@ -56,43 +63,10 @@ export class ToolboxPod {
   }
 
   /**
-   * Deletes the user's pod (not its ConfigMap) and waits until it is gone, for Recreate toolbox.
+   * The toolbox this plugin makes for the user on this cluster, as toolboxObjects describes it:
+   * once the cluster is ready and has the vks-terminal add-on.
    */
-  async delete(progress: Progress): Promise<void> {
-    await this.owned();
-    progress.note(`\r\nDeleting toolbox pod ${this.name}…`);
-    await this.vcfa.delete(this.ns, 'pods', this.name);
-    await this.waitGone(progress);
-  }
-
-  /**
-   * Creates the user's toolbox pod and its ConfigMap if the pod does not exist. A pod that has
-   * ended (Failed, for example evicted for lack of memory, or Succeeded) never runs again and keeps
-   * nothing usable, so it is replaced.
-   */
-  async ensure(progress: Progress): Promise<void> {
-    const existing = await this.owned();
-    const phase = existing?.status?.phase;
-    if (existing && phase !== 'Failed' && phase !== 'Succeeded') {
-      return;
-    }
-    progress.alive();
-    if (existing) {
-      progress.note(
-        `Your toolbox pod ${this.name} has stopped (${podState(existing)}) ` +
-          'and cannot run again; replacing it.',
-      );
-      await this.vcfa.delete(this.ns, 'pods', this.name);
-      await this.waitGone(progress);
-    }
-    await this.create(progress);
-  }
-
-  /**
-   * Creates the pod and its ConfigMap, once the cluster is ready and has the vks-terminal add-on.
-   * A pod of the same name that appeared meanwhile is taken as it is.
-   */
-  private async create(progress: Progress): Promise<void> {
+  private async expected(): Promise<ReturnType<typeof toolboxObjects>> {
     const { ns, name, user } = this;
     const cluster = await this.vcfa.cluster(ns, this.cluster);
     if (!cluster.ready) {
@@ -116,8 +90,7 @@ export class ToolboxPod {
       this.vcfa.settings(),
       this.vcfa.clusterAccess(ns, cluster.name),
     ]);
-    progress.alive();
-    const { configMap, pod, image } = toolboxObjects({
+    const objects = toolboxObjects({
       ns,
       cluster,
       access,
@@ -127,6 +100,100 @@ export class ToolboxPod {
       name,
       user,
     });
+    this.image = objects.image;
+    this.settingsData = objects.configMap.data;
+    return objects;
+  }
+
+  /**
+   * Refuses POD unless it is the toolbox this plugin makes for the user (toolboxMismatch), with the
+   * settings this plugin gives it: a pod that someone else made under the user's name, or that an
+   * older version of VKS Terminal made, never gets the user's session token, and neither does one
+   * whose settings someone changed to send it elsewhere.
+   */
+  private async check(pod: PodObject): Promise<void> {
+    if (!this.image) {
+      await this.expected();
+    }
+    let why = toolboxMismatch(pod, this.user, this.image);
+    if (!why) {
+      const data = await this.vcfa.configMap(this.ns, this.name);
+      const want = this.settingsData;
+      const same =
+        data !== undefined &&
+        Object.keys(data).length === Object.keys(want).length &&
+        Object.entries(want).every(([k, v]) => data[k] === v);
+      if (!same) {
+        why = `its settings, ConfigMap ${this.name}, are not what VKS Terminal gave it`;
+      }
+    }
+    if (why) {
+      throw new Error(
+        `Your toolbox pod ${this.name} is not the toolbox VKS Terminal makes (${why}), ` +
+          'so it does not get your session. Recreate toolbox to replace it ' +
+          '(its shell and files are lost), or ask your administrator to remove it.',
+      );
+    }
+  }
+
+  /**
+   * Checks, just before the user's session token is passed on, that the pod is still the one
+   * waitReady checked (the same UID) and still the toolbox VKS Terminal makes: a pod deleted and
+   * made again under the same name in the meantime gets nothing.
+   */
+  async verify(): Promise<void> {
+    const pod = await this.vcfa.pod(this.ns, this.name);
+    if (!pod) {
+      throw new Error(`Toolbox pod ${this.name} was deleted.`);
+    }
+    if (!this.uid || pod.metadata.uid !== this.uid) {
+      throw new Error(`Toolbox pod ${this.name} was replaced since it was checked; connect again.`);
+    }
+    await this.check(pod);
+  }
+
+  /**
+   * Deletes the user's pod (not its ConfigMap) and waits until it is gone, for Recreate toolbox.
+   */
+  async delete(progress: Progress): Promise<void> {
+    await this.owned();
+    progress.note(`\r\nDeleting toolbox pod ${this.name}…`);
+    await this.vcfa.delete(this.ns, 'pods', this.name);
+    await this.waitGone(progress);
+  }
+
+  /**
+   * Creates the user's toolbox pod and its ConfigMap if the pod does not exist. A pod that has
+   * ended (Failed, for example evicted for lack of memory, or Succeeded) never runs again and keeps
+   * nothing usable, so it is replaced.
+   */
+  async ensure(progress: Progress): Promise<void> {
+    const existing = await this.owned();
+    const phase = existing?.status?.phase;
+    if (existing && phase !== 'Failed' && phase !== 'Succeeded') {
+      await this.check(existing);
+      return;
+    }
+    progress.alive();
+    if (existing) {
+      progress.note(
+        `Your toolbox pod ${this.name} has stopped (${podState(existing)}) ` +
+          'and cannot run again; replacing it.',
+      );
+      await this.vcfa.delete(this.ns, 'pods', this.name);
+      await this.waitGone(progress);
+    }
+    await this.create(progress);
+  }
+
+  /**
+   * Creates the pod and its ConfigMap, once the cluster is ready and has the vks-terminal add-on.
+   * A pod of the same name that appeared meanwhile is checked by waitReady like any other.
+   */
+  private async create(progress: Progress): Promise<void> {
+    const { ns, name } = this;
+    const { configMap, pod, image } = await this.expected();
+    progress.alive();
     progress.note(
       `Creating your toolbox pod ${name} in vSphere Namespace ${ns.name} (image ${image}).`,
     );
@@ -134,7 +201,7 @@ export class ToolboxPod {
     try {
       await this.vcfa.createPod(ns, pod);
     } catch (e) {
-      // Someone else created it a moment ago.
+      // A pod of that name appeared a moment ago: waitReady checks it like any other.
       if (!(e instanceof Error && /HTTP 409/.test(e.message))) {
         throw e;
       }
@@ -154,9 +221,22 @@ export class ToolboxPod {
   }
 
   /**
-   * Waits for the toolbox's install to finish, showing the pod's state and install log meanwhile.
+   * Waits for the toolbox's install to finish, showing the pod's state and install log meanwhile,
+   * then checks the pod is the toolbox VKS Terminal makes and remembers its UID (see verify).
    */
   async waitReady(progress: Progress): Promise<void> {
+    this.uid = '';
+    await this.untilReady(progress);
+    const pod = await this.vcfa.pod(this.ns, this.name);
+    progress.alive();
+    if (!pod?.metadata.uid) {
+      throw new Error(`Toolbox pod ${this.name} was deleted.`);
+    }
+    await this.check(pod);
+    this.uid = pod.metadata.uid;
+  }
+
+  private async untilReady(progress: Progress): Promise<void> {
     const { ns, name } = this;
     let lastState = '';
     let shown = 0;
