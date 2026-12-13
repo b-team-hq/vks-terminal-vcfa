@@ -55,17 +55,18 @@ imgpkg push -b REGISTRY/vks-terminal/catalog:VERSION -f vks-terminal-VERSION/.im
 ```
 
 The pulled folder now holds the installers and the plugin zip, and its `.imgpkg/images.yml` names
-each image on your registry. The catalog holds every released version of the add-on, so the latest
+each image on your registry. The catalog pushed this way has the same digest it has on ghcr.io. The catalog holds every released version of the add-on, so the latest
 release's catalog serves the earlier ones too.
 
 ## 4. Install
 
-From the pulled folder, with `--registry` and the files beside the installers:
+From the pulled folder, with `--registry` and the files beside the installers (imgpkg does not keep
+the installers' execute bit, so run them with bash):
 
 ```bash
 cd vks-terminal-VERSION
-./install-addon --files . --registry REGISTRY
-./install-plugin --registry REGISTRY vks-terminal-VERSION.zip
+bash install-addon --files . --registry REGISTRY
+bash install-plugin --registry REGISTRY vks-terminal-VERSION.zip
 ```
 
 In PowerShell, `install-addon.ps1 -Files . -Registry REGISTRY` and
