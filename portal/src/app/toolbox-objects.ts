@@ -242,7 +242,8 @@ export function toolboxObjects(o: {
       ],
       volumes: [
         { name: 'settings', configMap: { name, defaultMode: 0o444 } },
-        writable('state'),
+        // The session token and the cluster certificate: in memory, never on the pod's disk.
+        { name: 'state', emptyDir: { medium: 'Memory', sizeLimit: '16Mi' } },
         writable('home'),
         writable('tmp'),
       ],

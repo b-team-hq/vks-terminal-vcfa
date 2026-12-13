@@ -69,7 +69,7 @@ func run(args []string, stdout, stderr io.Writer, e env) int {
 		err = writeYAML(stdout, e.describe(settings), e.color)
 		if err == nil && e.asYou(settings) {
 			err = writeComment(stdout, e.color,
-				"kubectl acts as you while VKS Terminal is connected, and for up to an hour after",
+				"kubectl acts as you while VKS Terminal is connected and in use, until you leave it",
 				"(vks-terminal-auth status). For another context: kubectl --context <name> ...")
 		}
 	}

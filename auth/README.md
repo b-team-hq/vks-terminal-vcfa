@@ -43,6 +43,7 @@ other part.
 | Command | Run by | What it does |
 | --- | --- | --- |
 | `credential` | kubectl, for context `portal:<cluster>` | Prints a client certificate for the cluster, in the user's name and groups, from VCF Automation and the cluster's Pinniped Concierge; cached while more than a minute of it is left |
+| `forget` | The page, over exec | Removes the portal session token and the cached cluster certificate |
 | `setup` | The pod's start | Writes the kubectl contexts `portal:<cluster>` and `portal:<vSphere Namespace>`, unless a kubeconfig exists |
 | `status` | The user | Says how long the session and the cached certificate are valid, printing neither |
 | `token` | The page, over exec | Saves the portal session token, one line of at most 64 KiB on standard input |
