@@ -44,6 +44,9 @@ usage: install-addon [options] [--every-cluster]
   --resolve HOST:443:IP passed to curl, for a name this machine cannot resolve
   --files DIR           supervisor-service.yaml or addonrepository.yaml from DIR (default: this
                         release's, checked against its SHA256SUMS)
+  --registry REGISTRY   a private registry with a copy of this release (see docs/air-gap.md), such
+                        as registry.example.com: the Supervisor and the clusters fetch the add-on
+                        catalog from REGISTRY/<path> instead of ghcr.io/<owner>/<path>
   --yes                 answer yes to every question, except whether to trust a CA
 EOF
 }
@@ -160,7 +163,7 @@ poll() { local n=$1 s=$2; shift 2; until "$@"; do n=$((n - 1)); [ "$n" -gt 0 ] |
 # --- End of the common part ---------------------------------------------------------------------
 
 # --- Options -------------------------------------------------------------------------------------
-vcenter=; supervisor=; user=${VSPHERE_USER:-}; password=${VSPHERE_PASSWORD:-}; ca=; files=; mode=; yes=
+vcenter=; supervisor=; user=${VSPHERE_USER:-}; password=${VSPHERE_PASSWORD:-}; ca=; files=; registry=; mode=; yes=
 unset VSPHERE_PASSWORD   # nothing this runs needs it
 enables=(); resolves=(); curlopts=(--proto '=https')
 need() { if [ -z "$2" ] || [ "$2" = - ]; then die "$1 needs a value"; fi; }
@@ -173,6 +176,7 @@ while [ $# -gt 0 ]; do
     --ca) need "$1" "${2:-}"; ca=$2; shift ;;
     --resolve) need "$1" "${2:-}"; curlopts+=(--resolve "$2"); resolves+=("$2"); shift ;;
     --files) need "$1" "${2:-}"; files=${2%/}; shift ;;
+    --registry) need "$1" "${2:-}"; registry=${2%/}; shift ;;
     --enable) need "$1" "${2:-}"; enables+=("$2"); shift ;;
     --every-cluster | --per-namespace | --status | --remove) way "${1#--}" ;;
     --yes) yes=1 ;;
@@ -194,6 +198,8 @@ for ns in "${enables[@]+"${enables[@]}"}"; do
   [[ $ns =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || die "not a vSphere Namespace name: $ns"
 done
 if [ -n "$ca" ] && ! grep -qs 'BEGIN CERTIFICATE' "$ca"; then die "--ca $ca is not a PEM certificate file"; fi
+[ -z "$registry" ] || [[ $registry =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)*$ ]] ||
+  die "--registry must look like registry.example.com[:port][/path], in lower case"
 [ -n "$user" ] || user=$(ask_for "vSphere user (e.g. administrator@vsphere.local)" "pass --user USER")
 [[ $user =~ ^[^:[:space:][:cntrl:]]+$ ]] || die "unexpected characters in the user name"
 
@@ -216,6 +222,14 @@ if [ -n "$file" ] && [ -n "$files" ]; then
 elif [ -n "$file" ]; then
   [ -n "$version" ] || die "which release? Use the install-addon of a GitHub release, or pass --files DIR"
   fetch "$file"
+fi
+# With --registry, the catalog's address on the private registry: the same path, without ghcr.io and
+# its owner. Its tag (stable) is the one the air-gap steps push the catalog to.
+if [ -n "$file" ] && [ -n "$registry" ]; then
+  sed -E "s#ghcr[.]io/[a-z0-9]([-a-z0-9]*[a-z0-9])?/#$registry/#g" "$work/$file" > "$work/$file.relocated"
+  mv "$work/$file.relocated" "$work/$file"
+  grep -q "$registry/vks-terminal/catalog:" "$work/$file" || die "$file names no add-on catalog to fetch from $registry"
+  info "The add-on catalog: $registry/vks-terminal/catalog"
 fi
 
 # --- Trust: --ca, this machine's CAs, or the root CA in vCenter's own CA list ----------------------

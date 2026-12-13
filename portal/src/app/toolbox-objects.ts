@@ -6,7 +6,7 @@
 import type { PodObject } from './kubernetes-objects';
 import type { PluginSettings } from './plugin-settings';
 import type { AddonSettings, ClusterAccess, VksCluster, VsphereNamespace } from './vcfa';
-import { VERSION } from './version';
+import { TOOLBOX_DIGESTS, VERSION } from './version';
 
 /** The label that marks toolbox pods (and their ConfigMaps), and its value. */
 const NAME_LABEL = 'app.kubernetes.io/name';
@@ -87,11 +87,26 @@ export function kubernetesMinor(version: string): string {
 }
 
 /**
- * The toolbox image for a cluster: the add-on's repository, tagged with the cluster's minor
- * version and this plugin's version (VKS Terminal's), such as :1.36-0.7.0. Only the image of the
- * same version is known to match what this plugin expects of a pod.
+ * The repository an image is pulled from: as given, or, with a private registry that holds a copy
+ * of the release (install-plugin --registry), the same path on that registry instead of ghcr.io and
+ * its owner: ghcr.io/b-team-hq/vks-terminal/vks-terminal becomes
+ * registry.example.com/vks-terminal/vks-terminal. A digest is the same on either.
  */
-export function toolboxImage(addon: AddonSettings, cluster: VksCluster): string {
+export function relocated(repository: string, registry: string): string {
+  return registry
+    ? repository.replace(/^ghcr\.io\/[a-z0-9]([-a-z0-9]*[a-z0-9])?\//, `${registry}/`)
+    : repository;
+}
+
+/**
+ * The toolbox image for a cluster: the image of the cluster's Kubernetes minor version and this
+ * plugin's version (VKS Terminal's), from the repository the add-on names (on the private registry,
+ * if the plugin has one). A release build knows each image's digest and starts the image by it, as
+ * <repository>@sha256:..., so a tag moved since the release cannot change what users run; a
+ * development build uses the tag, such as :1.36-0.7.0. Only the image of the same version is known
+ * to match what this plugin expects of a pod.
+ */
+export function toolboxImage(addon: AddonSettings, cluster: VksCluster, registry = ''): string {
   const minor = kubernetesMinor(cluster.version);
   if (!minor) {
     throw new Error(
@@ -99,13 +114,24 @@ export function toolboxImage(addon: AddonSettings, cluster: VksCluster): string 
         `(${cluster.version || 'none'}).`,
     );
   }
-  if (!REPOSITORY.test(addon.imageRepository)) {
+  const repository = relocated(addon.imageRepository, registry);
+  if (!REPOSITORY.test(repository)) {
     throw new Error(
       `The vks-terminal add-on of cluster ${cluster.name} names no valid image repository ` +
-        `(${addon.imageRepository}).`,
+        `(${repository}).`,
     );
   }
-  return `${addon.imageRepository}:${minor}-${VERSION}`;
+  if (Object.keys(TOOLBOX_DIGESTS).length === 0) {
+    return `${repository}:${minor}-${VERSION}`;
+  }
+  const digest = TOOLBOX_DIGESTS[minor];
+  if (!digest) {
+    throw new Error(
+      `VKS Terminal ${VERSION} has no toolbox image for Kubernetes ${minor} ` +
+        `(cluster ${cluster.name}).`,
+    );
+  }
+  return `${repository}@${digest}`;
 }
 
 /**
@@ -135,7 +161,7 @@ export function toolboxObjects(o: {
   user: string;
 }): { configMap: { metadata: { name: string } }; pod: object; image: string } {
   const name = o.name;
-  const image = toolboxImage(o.addon, o.cluster);
+  const image = toolboxImage(o.addon, o.cluster, o.settings.registry);
   const env = settingsFile([
     ['VCFA_URL', o.settings.vcfaUrl],
     ['ORG', o.org],

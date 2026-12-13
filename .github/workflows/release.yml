@@ -3,9 +3,12 @@
 #   auth    vks-terminal-auth:<version>, checked, built and published first: the images copy it
 #   images  vks-terminal:<minor>-<version>, one per Kubernetes minor version, each built with that
 #           vks-terminal-auth (by digest) and tested
-#   portal  vks-terminal-<version>.zip, which asks for the images of its own version
+#   portal  vks-terminal-<version>.zip, which starts the images of its own version by digest
 #   add-on  <version> in the catalog (tags <version> and stable), addonrepository.yaml and
 #           supervisor-service.yaml
+#   bundle  vks-terminal/release:<version>, an imgpkg bundle of the GitHub release's files whose
+#           ImagesLock lists every image and the catalog by digest, for a private registry
+#           (docs/air-gap.md)
 # The add-on goes into the catalog only once every image has passed and the portal has built. The
 # GitHub release, made last, carries the zip, install-plugin, install-addon, their PowerShell
 # versions for Windows (install-plugin.ps1 and install-addon.ps1), addonrepository.yaml,
@@ -157,7 +160,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The portal first: it publishes nothing, so a failure here leaves the catalog as it was.
+      - name: Install ytt, kbld, imgpkg and kctrl
+        uses: ./.github/actions/carvel
+      - name: Log in to ghcr.io
+        # imgpkg and kctrl read the Docker client's login; skopeo reads its own.
+        run: |
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+      # The digest of each toolbox image just published: the portal starts them by it, and the
+      # release bundle lists them.
+      - name: Read the toolbox images' digests
+        run: |
+          digests='{}'
+          for k in $(jq -r '.[]' <<<"$KUBERNETES"); do
+            d=$(skopeo inspect --format '{{.Digest}}' "docker://$REPOSITORY:$k-$VERSION")
+            [[ $d =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $REPOSITORY:$k-$VERSION"; exit 1; }
+            digests=$(jq -c --arg k "$k" --arg d "$d" '. + {($k): $d}' <<<"$digests")
+          done
+          echo "TOOLBOX_DIGESTS=$digests" | tee -a "$GITHUB_ENV"
+      # The portal before the catalog: it publishes nothing, so a failure here leaves the catalog as
+      # it was.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -168,13 +190,6 @@ jobs:
         run: |
           npm ci
           npm run build
-      - name: Install ytt, kbld, imgpkg and kctrl
-        uses: ./.github/actions/carvel
-      - name: Log in to ghcr.io
-        # imgpkg and kctrl read the Docker client's login; skopeo reads its own.
-        run: |
-          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
-          skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
       - name: Add the add-on to the catalog
         working-directory: addon
         run: |
@@ -192,7 +207,7 @@ jobs:
         with:
           name: vks-terminal-auth
           path: ${{ runner.temp }}/release
-      - name: Make the GitHub release
+      - name: Assemble the release's files
         run: |
           dist=$RUNNER_TEMP/release
           cp "portal/dist/vks-terminal-$VERSION.zip" addon/dist/addonrepository.yaml addon/dist/supervisor-service.yaml "$dist/"
@@ -209,6 +224,31 @@ jobs:
             grep -qxF "\$ReleaseVersion = '$VERSION'" "$dist/${f##*/}"
           done
           (cd "$dist" && sha256sum -- * > SHA256SUMS)
+      # The same files as an imgpkg bundle, with an ImagesLock of every image a private registry
+      # needs, each by digest: the toolbox images, vks-terminal-auth and the add-on catalog (itself a
+      # bundle, which imgpkg copies with it). imgpkg copy takes it all to a tarball or a registry.
+      - name: Publish the release bundle
+        run: |
+          bundle=$RUNNER_TEMP/bundle
+          mkdir -p "$bundle/.imgpkg"
+          cp "$RUNNER_TEMP/release"/* "$bundle/"
+          catalog_digest=$(imgpkg tag resolve -i "$PULL/vks-terminal/catalog:$VERSION" | grep -o 'sha256:[0-9a-f]*' | head -n 1)
+          [[ $catalog_digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for the catalog $VERSION"; exit 1; }
+          jq -n --arg repo "$REPOSITORY" --arg version "$VERSION" --argjson digests "$TOOLBOX_DIGESTS" \
+            --arg auth "$AUTH_IMAGE" --arg catalog "$PULL/vks-terminal/catalog" --arg catalog_digest "$catalog_digest" '
+            {apiVersion: "imgpkg.carvel.dev/v1alpha1", kind: "ImagesLock", images: (
+              [$digests | to_entries[] | {image: "\($repo)@\(.value)", annotations: {
+                "kbld.carvel.dev/id": "\($repo):\(.key)-\($version)", "vks-terminal/kubernetes": .key}}]
+              + [{image: $auth, annotations: {"kbld.carvel.dev/id": ($auth | sub("@.*"; ":\($version)"))}},
+                 {image: "\($catalog)@\($catalog_digest)", annotations: {
+                   "kbld.carvel.dev/id": "\($catalog):\($version)", "vks-terminal/catalog": "true"}}])}' \
+            > "$bundle/.imgpkg/images.yml"
+          cat "$bundle/.imgpkg/images.yml"
+          imgpkg push -b "$PULL/vks-terminal/release:$VERSION" -f "$bundle"
+          echo "RELEASE_BUNDLE=$PULL/vks-terminal/release:$VERSION@$(imgpkg tag resolve -i "$PULL/vks-terminal/release:$VERSION" | grep -o 'sha256:[0-9a-f]*' | head -n 1)" | tee -a "$GITHUB_ENV"
+      - name: Make the GitHub release
+        run: |
+          dist=$RUNNER_TEMP/release
           catalog=$PULL/vks-terminal/catalog
           notes=$RUNNER_TEMP/notes.md
           {
@@ -221,6 +261,7 @@ jobs:
             for k in $(jq -r '.[]' <<<"$KUBERNETES"); do
               echo "  - \`$REPOSITORY:$k-$VERSION\`: \`$(skopeo inspect --format '{{.Digest}}' "docker://$REPOSITORY:$k-$VERSION")\`"
             done
+            echo "- **For a private registry:** the imgpkg bundle \`$RELEASE_BUNDLE\` holds these files, every image above and the catalog, each by digest. \`imgpkg copy\` takes it to a tarball and on to your registry; docs/air-gap.md has the steps, and \`--registry\` points install-addon and install-plugin at it."
             echo "- **vks-terminal-auth**, in every toolbox image: \`$AUTH_IMAGE\`, and its archive \`vks-terminal-auth_${VERSION}_linux_amd64.tar.gz\`."
           } > "$notes"
           cat "$notes" >> "$GITHUB_STEP_SUMMARY"

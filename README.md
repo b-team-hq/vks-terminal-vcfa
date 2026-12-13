@@ -66,7 +66,8 @@ go after `bash -s --`; `--help` lists them. In PowerShell they are the same, spe
 & ([scriptblock]::Create((irm https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-addon.ps1))) -PerNamespace
 ```
 
-[addon/README.md](addon/README.md) has the details, including using your own registry.
+[addon/README.md](addon/README.md) has the details, including using your own registry. To install
+without ghcr.io, from a copy of a release on a private registry, see [docs/air-gap.md](docs/air-gap.md).
 
 ## Open a terminal
 
@@ -158,3 +159,4 @@ request changes; merge once **CI result** is green.
 | [docs/architecture.md](docs/architecture.md) | How a terminal works, from the click to a shell that acts as the user |
 | [docs/security.md](docs/security.md) | What VKS Terminal trusts and holds, and what it does not protect against |
 | [docs/toolbox.md](docs/toolbox.md) | The tools in a toolbox, their versions, and why there is no vcf CLI |
+| [docs/air-gap.md](docs/air-gap.md) | Copying a release to a private registry with imgpkg, and installing from it |

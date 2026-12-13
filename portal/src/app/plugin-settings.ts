@@ -8,7 +8,15 @@ declare const __webpack_public_path__: string;
 export interface PluginSettings {
   vcfaUrl: string;
   ca: string;
+  /**
+   * A private registry that holds a copy of the release (install-plugin --registry), such as
+   * registry.example.com or registry.example.com/mirror; empty to pull from where the add-on says.
+   */
+  registry: string;
 }
+
+/** A registry host, an optional port, and an optional path, as install-plugin checks it. */
+const REGISTRY = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?(\/[a-z0-9]+([._-][a-z0-9]+)*)*$/;
 
 /**
  * The plugin's settings. Without assets/config.json, or without a VCF Automation address for pods
@@ -27,8 +35,13 @@ export async function readSettings(): Promise<PluginSettings> {
     throw new Error(`Could not read the plugin's config.json (HTTP ${res.status}).`);
   }
   const c: Partial<PluginSettings> = res.status === 404 ? {} : await res.json();
+  const registry = c.registry || '';
+  if (registry && !REGISTRY.test(registry)) {
+    throw new Error(`The plugin's config.json names an unexpected registry (${registry}).`);
+  }
   return {
     vcfaUrl: (c.vcfaUrl || location.origin).replace(/\/+$/, ''),
     ca: c.ca || '',
+    registry,
   };
 }
