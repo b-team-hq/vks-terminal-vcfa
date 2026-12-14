@@ -1,21 +1,29 @@
 #!/bin/bash
 # toolbox-start: the toolbox container's command (PID 1). Everything is in the image already, so it
 # only prepares what the pod needs, prints "vks-terminal: ready", which the VKS Terminal page waits
-# for, and stays up for kubectl exec. The root filesystem may be read-only: the pod mounts writable
+# for, and stays up for kubectl exec. If a step fails, it prints why and "vks-terminal: install
+# failed" instead, so that the page shows the failure rather than a terminal that cannot work. The root filesystem may be read-only: the pod mounts writable
 # volumes at /var/lib/vks-terminal, /home/toolbox and /tmp.
 set -u
 state=/var/lib/vks-terminal
 settings=${VKS_TERMINAL_ENV:-/opt/vks-terminal/vks-terminal.env}
 
 main() {
-  if ! check_volumes; then
-    echo "vks-terminal: $state, $HOME and /tmp must be writable (the pod mounts emptyDir volumes there)" >&2
-    echo "vks-terminal: install failed"
-    stay
-  fi
-  write_ca_bundle
-  set_up_kubectl
+  check_volumes ||
+    fail "$state, $HOME and /tmp must be writable (the pod mounts emptyDir volumes there)"
+  write_ca_bundle ||
+    fail "could not write the CA bundle $state/ca-certificates.crt (is ca.crt next to the settings a PEM certificate?)"
+  set_up_kubectl ||
+    fail "vks-terminal-auth setup failed (above), so kubectl could not act as you; Recreate toolbox to try again"
   echo "vks-terminal: ready"
+  stay
+}
+
+# fail WHY: says why the start failed, that it failed, and stays up, so that the page can read the
+# log and the user can look inside.
+fail() {
+  echo "vks-terminal: $1" >&2
+  echo "vks-terminal: install failed"
   stay
 }
 
@@ -26,21 +34,25 @@ check_volumes() {
 }
 
 # The CA bundle every Go CLI uses (SSL_CERT_FILE): the image's public CAs, plus the toolbox CA
-# (ca.crt next to the settings) when the pod has one.
+# (ca.crt next to the settings) when the pod has one, which must be a PEM certificate.
 write_ca_bundle() {
   local ca
   ca=$(dirname "$settings")/ca.crt
+  if [ -s "$ca" ] && ! grep -q -- '-----BEGIN CERTIFICATE-----' "$ca"; then
+    return 1
+  fi
   {
-    cat /etc/ssl/certs/ca-certificates.crt
-    if [ -s "$ca" ]; then cat "$ca"; fi
+    cat /etc/ssl/certs/ca-certificates.crt || return 1
+    if [ -s "$ca" ]; then cat "$ca" || return 1; fi
   } > "$state/ca-certificates.crt.new" && mv -f "$state/ca-certificates.crt.new" "$state/ca-certificates.crt"
 }
 
 # In a pod made by the VKS Terminal page, which has settings: the kubectl contexts that act as the
-# user. vks-terminal-auth reads the settings and says what is wrong with them.
+# user. vks-terminal-auth reads the settings and says what is wrong with them. A pod without
+# settings (VKS Terminal for vCenter's, whose server sets kubectl up) skips this.
 set_up_kubectl() {
   [ -r "$settings" ] || return 0
-  /usr/local/bin/vks-terminal-auth setup || echo "vks-terminal: note: vks-terminal-auth setup failed" >&2
+  /usr/local/bin/vks-terminal-auth setup
 }
 
 # Stays up as PID 1. Bash, unlike sleep, reaps the processes handed to PID 1, such as the dtach shells

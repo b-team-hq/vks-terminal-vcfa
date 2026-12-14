@@ -36,6 +36,12 @@ export interface VsphereNamespace {
   endpoint: string;
 }
 
+/** A project whose vSphere Namespaces could not be listed, and why. */
+export interface ProjectFailure {
+  project: string;
+  error: string;
+}
+
 export interface VksCluster {
   name: string;
   uid: string;
@@ -207,9 +213,14 @@ export class Vcfa {
     return (await this.get<List<T>>(path)).items ?? [];
   }
 
-  /** The vSphere Namespaces the user can see, in all projects. */
-  async namespaces(): Promise<VsphereNamespace[]> {
+  /**
+   * The vSphere Namespaces the user can see, in all projects, and the projects whose vSphere
+   * Namespaces could not be listed, with why (a project the user may not list, 403, has none to
+   * show them and is left out).
+   */
+  async namespaces(): Promise<{ namespaces: VsphereNamespace[]; failed: ProjectFailure[] }> {
     let items: SupervisorNamespaceObject[];
+    const failed: ProjectFailure[] = [];
     try {
       items = await this.list<SupervisorNamespaceObject>(`${SNS}/supervisornamespaces`);
     } catch (e) {
@@ -222,12 +233,17 @@ export class Vcfa {
         projects.map((p) =>
           this.list<SupervisorNamespaceObject>(
             `${SNS}/namespaces/${enc(p.metadata.name)}/supervisornamespaces`,
-          ).catch((): SupervisorNamespaceObject[] => []),
+          ).catch((e: unknown): SupervisorNamespaceObject[] => {
+            if (!(e instanceof ApiError && e.status === 403)) {
+              failed.push({ project: p.metadata.name, error: message(e) });
+            }
+            return [];
+          }),
         ),
       );
       items = lists.flat();
     }
-    return items
+    const namespaces = items
       .map((i) => ({
         name: i.metadata.name,
         project: i.metadata.namespace ?? '',
@@ -235,6 +251,7 @@ export class Vcfa {
         endpoint: endpointPath(i.status?.namespaceEndpointURL),
       }))
       .sort((a, b) => a.project.localeCompare(b.project) || a.name.localeCompare(b.name));
+    return { namespaces, failed: failed.sort((a, b) => a.project.localeCompare(b.project)) };
   }
 
   private clusterApi(ns: VsphereNamespace): string {

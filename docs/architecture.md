@@ -26,8 +26,9 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
    and plugin 0.7.0 give `:1.36-0.7.0`.
 3. **The pod starts.** `toolbox-start`, the image's command, checks the writable volumes, writes the
    CA bundle (the image's public CAs plus `ca.crt`) and runs `vks-terminal-auth setup`, which
-   writes the kubectl contexts. It then prints `vks-terminal: ready`, or `vks-terminal: install
-   failed` when a volume is not writable, and stays up as the pod's first process. The page waits
+   writes the kubectl contexts. It then prints `vks-terminal: ready`, or, if a volume is not
+   writable, `ca.crt` is not a PEM certificate or `vks-terminal-auth setup` fails, why and
+   `vks-terminal: install failed`, and stays up as the pod's first process. The page waits
    for one of the two lines in the pod's log.
 4. **The page connects.** The terminal is xterm.js on Kubernetes' exec websocket
    (`v4.channel.k8s.io`), through the same proxy, with a TTY. The browser's portal session cookie
@@ -69,8 +70,13 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
   memory requests: a vSphere Pod's requests become vSphere reservations.
 - **Replaced when it has ended.** A pod that has ended (Failed, for example evicted for lack of
   memory, or Succeeded) never runs again, so opening the terminal replaces it.
-- **Part of the cluster.** Deleting the cluster deletes the pod. A cluster upgraded to a new
-  Kubernetes minor version needs a new pod (**Recreate toolbox**).
+- **Part of the cluster.** Deleting the cluster deletes the pod.
+- **Kept when it is out of date.** A pod made by an earlier VKS Terminal version, or that runs
+  another image than the page would start now (the cluster moved to another Kubernetes minor
+  version, or the plugin to another registry), keeps running with the user's files and shell. The
+  page never replaces it by itself: the cluster list marks it "out of date", and **Recreate
+  toolbox** updates it. Until then, one that fails the check above gets no session, and the
+  terminal says why.
 - **No administrator kubeconfig.** The page reads only the cluster's API server address and CA from
   the cluster's kubeconfig Secret, and keeps nothing else of it.
 

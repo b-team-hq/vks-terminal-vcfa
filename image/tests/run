@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # run IMAGE KUBERNETES: tests one VKS toolbox image, for Kubernetes minor version KUBERNETES (make test
 # runs it for each image). The image starts as a VKS Terminal pod starts it, with the settings in
-# settings/; once it says it is ready, goss checks it from inside (goss.yaml). It then starts once
-# more without its writable volumes, and must say that it failed.
+# settings/; once it says it is ready, goss checks it from inside (goss.yaml). It then starts without
+# its writable volumes, and with settings whose cluster CA is not a certificate (bad-settings/), and
+# must say each time that it failed.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 image=${1:?usage: run IMAGE KUBERNETES}
@@ -16,7 +17,8 @@ podman image exists "$goss" || podman pull -q "$goss" >/dev/null
 # /tmp, /run and /var/tmp podman would add) and the settings volume; its writable emptyDir volumes;
 # and for the tests, goss and the tests.
 pod=(--network none --read-only --read-only-tmpfs=false --user 1000:1000 --cap-drop all
-  --security-opt no-new-privileges -v "$here/settings:/opt/vks-terminal:ro,z")
+  --security-opt no-new-privileges)
+settings=(-v "$here/settings:/opt/vks-terminal:ro,z")
 volumes=(--tmpfs /var/lib/vks-terminal:mode=0777 --tmpfs /home/toolbox:mode=0777
   --tmpfs /tmp:mode=0777)
 tests=(--mount "type=image,source=$goss,destination=/goss" -v "$here:/tests:ro,z")
@@ -24,16 +26,22 @@ tests=(--mount "type=image,source=$goss,destination=/goss" -v "$here:/tests:ro,z
 main() {
   local failed=0
   echo "== $image"
-  start "$image" "${volumes[@]}" "${tests[@]}"
+  start "$image" "${settings[@]}" "${volumes[@]}" "${tests[@]}"
   if [ "$line" != "vks-terminal: ready" ] || ! check; then
     echo "-- $image is not ready, or fails its tests. Its log:"
     podman logs "$container" 2>&1
     failed=1
   fi
   stop
-  start "$image"
+  start "$image" "${settings[@]}"
   if [ "$line" != "vks-terminal: install failed" ]; then
     echo "-- $image without its writable volumes: $line, not install failed"
+    failed=1
+  fi
+  stop
+  start "$image" -v "$here/bad-settings:/opt/vks-terminal:ro,z" "${volumes[@]}"
+  if [ "$line" != "vks-terminal: install failed" ]; then
+    echo "-- $image with a cluster CA that is not a certificate: $line, not install failed"
     failed=1
   fi
   stop

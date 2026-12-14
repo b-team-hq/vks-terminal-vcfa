@@ -149,6 +149,39 @@ function settingsFile(values: [string, string][]): string {
     .join('');
 }
 
+/**
+ * Why a user's existing toolbox pod is not what this plugin would make now, or '' if it is: it was
+ * made by another VKS Terminal version (an upgrade), or runs another image (the cluster moved to
+ * another Kubernetes minor version, or the plugin to another registry). Such a pod keeps running,
+ * with the user's files and shell, until the user recreates it: the page only says so.
+ */
+export function toolboxOutdated(
+  pod: PodObject,
+  addon: AddonSettings,
+  cluster: VksCluster,
+  registry: string,
+): string {
+  const version = pod.metadata.labels?.['app.kubernetes.io/version'] ?? '';
+  if (version !== VERSION) {
+    return `it was made by ${version ? `VKS Terminal ${version}` : 'an earlier VKS Terminal'}, and this is ${VERSION}`;
+  }
+  let image: string;
+  try {
+    image = toolboxImage(addon, cluster, registry);
+  } catch {
+    return '';
+  }
+  const running = pod.spec?.containers?.find((c) => c.name === 'toolbox')?.image ?? '';
+  if (running && running !== image) {
+    const minor = kubernetesMinor(cluster.version);
+    return (
+      `it runs image ${running}, and the current one is ${image}` +
+      (minor ? ` (for Kubernetes ${minor})` : '')
+    );
+  }
+  return '';
+}
+
 /** The ConfigMap and pod of a user's toolbox for a cluster, and the image the pod runs. */
 export function toolboxObjects(o: {
   ns: VsphereNamespace;
