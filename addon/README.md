@@ -35,27 +35,39 @@ With the per-vSphere-Namespace way:
 1. Once per vSphere Namespace, unless `install-addon --enable` added it, set the vSphere Namespace
    in [`vsphere-namespace/addoninstall.yaml`](vsphere-namespace/addoninstall.yaml) and apply it.
 2. Label the cluster. Its ClusterAddon `my-cluster-vks-terminal` turns Ready, and the VKS Terminal
-   page offers a terminal:
+   page offers a terminal. `--overwrite` lets the label change a cluster that was labelled
+   `vks-terminal=disabled` before:
 
    ```bash
-   kubectl label cluster my-cluster -n my-namespace vks-terminal=enabled
+   kubectl label cluster my-cluster -n my-namespace vks-terminal=enabled --overwrite
    ```
 
 ## Turn it off for a cluster
 
-Either way, label the cluster `vks-terminal=disabled`. The add-on comes off, and the example
-AddonConfig with it.
+Either way, label the cluster `vks-terminal=disabled` (with `--overwrite` if it was `enabled`). The
+add-on comes off, and the example AddonConfig with it:
+
+```bash
+kubectl label cluster my-cluster -n my-namespace vks-terminal=disabled --overwrite
+```
 
 ## Move a cluster to a new version
 
 With the Supervisor Service, upgrade the service. With the per-vSphere-Namespace way, a cluster
 keeps its version until its next Kubernetes upgrade. To move it now, pin its vSphere Namespace's
 AddonInstall to the new version (`kubectl get addonreleases -A | grep vks-terminal` lists them),
-which moves every cluster the AddonInstall selects, and remove the pin once they have moved:
+which moves every cluster the AddonInstall selects:
 
 ```bash
 kubectl patch addoninstall vks-terminal -n my-namespace --type=merge -p \
   '{"spec":{"releaseFilter":{"ref":{"name":"vks-terminal.example.com.1.2.3","namespace":"vmware-system-vks-public"}}}}'
+```
+
+Then wait until every cluster it selects has moved: each cluster's ClusterAddon
+`<cluster>-vks-terminal` names the new release and is Ready (`kubectl get clusteraddons -n
+my-namespace`). Only then remove the pin; removing it earlier can leave a cluster where it was:
+
+```bash
 kubectl patch addoninstall vks-terminal -n my-namespace --type=json \
   -p '[{"op":"remove","path":"/spec/releaseFilter"}]'
 ```
