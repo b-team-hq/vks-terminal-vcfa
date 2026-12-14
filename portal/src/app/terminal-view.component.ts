@@ -209,21 +209,30 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
     }
     const run = this.newRun();
     this.note(`\r\n[${why}]`);
-    this.state.set('stopped');
-    this.status.set(
-      `${why}: your portal session was removed from your toolbox pod. ` +
-        'Your shell keeps running; Reconnect returns to it and signs it in again.',
-    );
+    // Until the pod answers, say only that it is under way, and offer nothing that would race it.
+    this.state.set('preparing');
+    this.tokenNote.set('');
+    this.status.set(`${why}: removing your portal session from your toolbox pod…`);
     try {
       await this.sessionToken.forget(l.ns, l.name);
     } catch (e) {
       if (run === this.run) {
-        this.tokenNote.set(
-          `Could not remove your portal session from your toolbox: ${message(e)}. ` +
-            'It lasts until it expires (an hour at most). ' +
-            '(A toolbox from an earlier VKS Terminal version cannot: Recreate toolbox.)',
+        this.state.set('failed');
+        this.status.set(
+          `${why}, but your portal session could not be removed from your toolbox pod: ${message(e)}. ` +
+            'kubectl in the pod can act as you until that session expires (an hour at most). ' +
+            'Reconnect, then Sign out toolbox again, to retry; Recreate toolbox removes it with the pod ' +
+            '(files in it are lost). A toolbox from an earlier VKS Terminal version cannot remove it: Recreate toolbox.',
         );
       }
+      return;
+    }
+    if (run === this.run) {
+      this.state.set('stopped');
+      this.status.set(
+        `${why}: your portal session was removed from your toolbox pod. ` +
+          'Your shell keeps running; Reconnect returns to it and signs it in again.',
+      );
     }
   }
 
