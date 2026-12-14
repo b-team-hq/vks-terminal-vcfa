@@ -8,10 +8,28 @@ kubeconfig. © Broadcom, under the Apache License 2.0 ([LICENSE](LICENSE), [NOTI
 ![Opening VKS Terminal from the tenant portal, then kubectl auth whoami showing the signed-in
 user, k9s, and kubectl get nodes](docs/images/vks-terminal.gif)
 
+> **main and the releases differ.** This README describes `main`, which may be ahead of the latest
+> release. The quickstart commands download the latest *release*: for its instructions, read the
+> README at that release's tag ([releases](https://github.com/b-team-hq/vks-terminal-vcfa/releases)).
+
+## Before you roll it out
+
+- **Users who share a vSphere Namespace must trust each other.** Anyone who may exec into pods in a
+  vSphere Namespace can reach every toolbox pod there, and while a user's terminal is in use, their
+  pod holds their portal session token, which works anywhere in VCF Automation, not only in that
+  vSphere Namespace ([why](docs/security.md#a-pod-per-user-is-not-a-boundary)). Where users must
+  not be able to act as each other, give each a vSphere Namespace of their own, or do not publish
+  the plugin to that organization.
+- **Users need namespace rights, not only the add-on.** Opening a terminal lists the vSphere
+  Namespace's clusters, reads the cluster's kubeconfig Secret (for its address and CA), and creates
+  and execs into a pod and a ConfigMap there. A user without those rights sees the cluster but
+  cannot open it ([the toolbox pod](docs/architecture.md#the-toolbox-pod)). Check what your
+  users' roles allow before you publish the plugin; do not widen them just for this.
+
 ## Quickstart
 
 Needs VCF 9.1.2 or later with VKS 3.7 or later, and a Supervisor and clusters that can pull from
-`ghcr.io`.
+`ghcr.io`. Read [Before you roll it out](#before-you-roll-it-out) first.
 
 1. A vSphere administrator turns the add-on on for every VKS cluster:
 
@@ -108,6 +126,21 @@ This repository was `b-team-hq/vks-terminal` until 0.9.0, and is now `vks-termin
 [vks-terminal-vcenter](https://github.com/b-team-hq/vks-terminal-vcenter). GitHub redirects the
 old name, so earlier links and quickstart commands keep working. The images and the catalog keep
 their `ghcr.io/b-team-hq/vks-terminal/` paths.
+
+## Upgrade
+
+Run the new release's `install-addon` and `install-plugin`, as in the quickstart. Toolbox pods made
+by an earlier version keep running, with their files and shell, but the page gives them no session
+until they are recreated: the cluster list marks them "out of date", and **Recreate toolbox**
+deletes the pod, with the files in it, and makes a new one. So before an upgrade:
+
+1. Tell your users when it happens, and that their toolbox will need **Recreate toolbox** after it.
+2. Each user saves what they need from `/home/toolbox` while their terminal still works: push it to
+   a Git repository, or copy it out with `kubectl cp` from a machine that can reach the vSphere
+   Namespace. Only they can say what matters in it.
+3. Upgrade. Users then open the terminal, read the "out of date" note, and choose when to recreate.
+
+Nothing recreates a toolbox without its user's click.
 
 ## Release a version
 
