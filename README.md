@@ -85,7 +85,10 @@ without ghcr.io, from a copy of a release on a private registry, see [docs/air-g
 
 kubectl's current context, `portal:<cluster>`, is the cluster; `portal:<vSphere Namespace>` is its
 vSphere Namespace. Both work while the terminal is connected and in use: leaving the page,
-**Sign out toolbox**, or 30 minutes without typing removes your session from the pod.
+**Sign out toolbox**, or 30 minutes without typing removes your session from the pod. If the page
+cannot reach the pod to remove it, **Sign out toolbox** says so, and the session lasts in the pod
+until it expires (an hour at most) unless you sign out again or recreate the toolbox
+([how sign-out works](docs/architecture.md#the-session-token)).
 `toolbox-info` lists every tool and its version (`toolbox-info -o json` for scripts). Leaving the
 page keeps your shell running: open the terminal again to return to it.
 
