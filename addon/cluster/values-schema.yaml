@@ -9,6 +9,8 @@ toolbox:
   imageRepository: ""
 rbac:
   #! VCF Automation groups, as the cluster sees them (kubectl auth whoami), bound to cluster roles.
+  #! Each in the whole cluster, or with namespace, in that namespace only.
   bindings:
   - group: ""
     clusterRole: ""
+    namespace: ""

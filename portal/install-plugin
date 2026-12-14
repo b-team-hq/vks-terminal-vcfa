@@ -201,8 +201,13 @@ if [ -n "$ca" ] && ! grep -qs 'BEGIN CERTIFICATE' "$ca"; then die "--ca $ca is n
 work=$(mktemp -d)
 mkdir "$work/none"   # an empty CA folder: with it as --capath, curl trusts the --cacert CA only
 unfinished=          # what a run stopped now leaves undone
+own_session=         # set once this script has made its own VCF Automation session, which it ends
 cleanup() {
   local rc=$?
+  if [ -n "$own_session" ]; then   # end the session the provider API token was exchanged for
+    curl -s -o /dev/null --max-time 30 "${curlopts[@]}" -X DELETE -H 'Accept: application/json;version=9.1.0' \
+      -K <(auth) "$vcfa/cloudapi/1.0.0/sessions/current" || true
+  fi
   rm -rf "$work"
   if [ $rc != 0 ] && [ -n "$unfinished" ]; then echo "$me: $unfinished: run this again" >&2; fi
 }
@@ -268,6 +273,9 @@ if [ -z "$bearer" ]; then
   [ "$code" = 200 ] || die "VCF Automation did not accept the provider API token (HTTP $code)"
   bearer=$(jq -r '.access_token // empty' "$work/body" 2>/dev/null) || true
   rm -f "$work/body"
+  # Ended when this exits, however it exits. An access token from VCFA_ACCESS_TOKEN is the caller's,
+  # and left as it is.
+  ! token_ok "$bearer" || own_session=yes
 fi
 token_ok "$bearer" || die "no access token, or an unexpected one"
 

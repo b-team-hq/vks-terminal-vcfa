@@ -45,7 +45,8 @@ spec:
               type: array
               description: >-
                 VCF Automation groups, as the cluster sees them (kubectl auth whoami), bound to cluster
-                roles in the whole cluster.
+                roles in the whole cluster, or with namespace, in that namespace only. Kubernetes' own
+                system: groups are refused.
               default: []
               items:
                 type: object
@@ -55,10 +56,18 @@ spec:
                   group:
                     type: string
                     minLength: 1
+                    description: "A VCF Automation group, not one of Kubernetes' own system: groups."
                   clusterRole:
                     type: string
                     minLength: 1
                     description: A ClusterRole of the cluster, such as view, edit, admin or cluster-admin.
+                  namespace:
+                    type: string
+                    description: >-
+                      A namespace of the cluster, which must exist: the role is the group's there only
+                      (a RoleBinding). Leave it out for the whole cluster (a ClusterRoleBinding).
+                    pattern: '^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$'
+                    maxLength: 63
   templateOutputResources:
   #! The package's values, in the cluster (its PackageInstall reads them).
   - targetClusterOutput:
