@@ -95,6 +95,11 @@ jobs:
         run: |
           shellcheck install-plugin
           bash install-plugin --help > /dev/null
+          # Where to publish is one choice: a mixed one stops before any request.
+          refuses() { local want=$1 out; shift; out=$(bash install-plugin "$@" </dev/null 2>&1) && exit 1; grep -q -- "$want" <<<"$out"; }
+          refuses 'cannot go together' --org a --all-orgs --vcfa https://127.0.0.1:9
+          refuses 'takes no --org or --all-orgs' --remove --org a --vcfa https://127.0.0.1:9
+          refuses 'takes no --org or --all-orgs' --remove --all-orgs --vcfa https://127.0.0.1:9
           pwsh -NoProfile -File install-plugin.ps1 -Help > /dev/null
           # The release can stamp its version in (release.yml), and the part shared by install-addon
           # and install-plugin is the same in both; so is the part shared by their .ps1 versions.
@@ -263,6 +268,9 @@ jobs:
             expect $ps $p 1 'must look like https://host' -Remove -Vcfa http://vcfa.example.com
             expect $ps $p 1 'pass -Org ORG or -AllOrgs, or run this in a console' -Vcfa vcfa.example.com
             expect $ps $p 1 'unexpected characters in the organization name a b' -Vcfa vcfa.example.com -Org 'a b'
+            expect $ps $p 1 '-Org and -AllOrgs cannot go together' -Vcfa https://127.0.0.1:9 -Org a -AllOrgs
+            expect $ps $p 1 '-Remove .* takes no -Org or -AllOrgs' -Vcfa https://127.0.0.1:9 -Remove -Org a
+            expect $ps $p 1 '-Remove .* takes no -Org or -AllOrgs' -Vcfa https://127.0.0.1:9 -Remove -AllOrgs
             expect $ps $p 1 'cannot read no-such\.zip' -Vcfa vcfa.example.com -AllOrgs no-such.zip
             expect $ps $p 1 'could not connect to https://127\.0\.0\.1:9/' -Remove -Vcfa https://127.0.0.1:9
           }
