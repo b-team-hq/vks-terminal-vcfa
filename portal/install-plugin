@@ -303,6 +303,20 @@ else
   fi
 fi
 
+# --- This environment's settings go into the plugin, before anything changes ----------------------
+if [ "$mode" = install ]; then
+  cp "$zipfile" "$work/plugin.zip"
+  mkdir -p "$work/add/assets"
+  jq -n --arg vcfaUrl "$pod_vcfa" --arg ca "$(if [ -n "$ca" ]; then cat "$ca"; fi)" --arg registry "$registry" \
+    '{vcfaUrl: $vcfaUrl, ca: $ca, registry: $registry} | with_entries(select(.value != ""))' > "$work/add/assets/config.json"
+  (cd "$work/add" && zip -q -X "$work/plugin.zip" assets/config.json) || die "could not add the settings to the plugin zip. Changed nothing."
+  if ! unzip -p "$work/plugin.zip" manifest.json | jq -e .name >/dev/null 2>&1 ||
+    ! unzip -p "$work/plugin.zip" assets/config.json | jq -e . >/dev/null 2>&1; then
+    die "the plugin zip with the settings added does not read back. Changed nothing."
+  fi
+  size=$(wc -c < "$work/plugin.zip" | tr -d ' ')
+fi
+
 # --- Remove the installed plugin -----------------------------------------------------------------
 for id in $ids; do
   info "Removing $plugin_name $old ($id)"
@@ -310,14 +324,8 @@ for id in $ids; do
 done
 if [ "$mode" = remove ]; then echo "Removed $plugin_name."; exit 0; fi
 
-# --- Add this environment's settings, then register, upload and publish --------------------------
+# --- Register, upload and publish the prepared plugin --------------------------------------------
 unfinished="$plugin_name is not installed now"
-cp "$zipfile" "$work/plugin.zip"
-mkdir -p "$work/add/assets"
-jq -n --arg vcfaUrl "$pod_vcfa" --arg ca "$(if [ -n "$ca" ]; then cat "$ca"; fi)" --arg registry "$registry" \
-  '{vcfaUrl: $vcfaUrl, ca: $ca, registry: $registry} | with_entries(select(.value != ""))' > "$work/add/assets/config.json"
-(cd "$work/add" && zip -q -X "$work/plugin.zip" assets/config.json)
-size=$(wc -c < "$work/plugin.zip" | tr -d ' ')
 info "Registering $plugin_name $new"
 id=$(api POST /cloudapi/extensions/ui "$(jq -c '{pluginName: .name, vendor, description, version, license,
   link: (.link // ""), tenant_scoped: (.scope | index("tenant") != null),
