@@ -69,8 +69,12 @@ bash install-addon --files . --registry REGISTRY
 bash install-plugin --registry REGISTRY vks-terminal-VERSION.zip
 ```
 
-In PowerShell, `install-addon.ps1 -Files . -Registry REGISTRY` and
-`install-plugin.ps1 -Registry REGISTRY vks-terminal-VERSION.zip`.
+In PowerShell, from the same folder:
+
+```powershell
+.\install-addon.ps1 -Files . -Registry REGISTRY
+.\install-plugin.ps1 -Registry REGISTRY vks-terminal-VERSION.zip
+```
 
 `--registry` changes where things are pulled from, and nothing else. Every `ghcr.io/<owner>/<path>`
 becomes `REGISTRY/<path>`, and a digest stays as it is:
