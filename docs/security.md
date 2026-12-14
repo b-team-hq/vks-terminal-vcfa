@@ -28,7 +28,7 @@ in the vSphere Namespace can reach another user's pod with kubectl, and what it 
 
 | What | For how long | What it can do |
 | --- | --- | --- |
-| The user's portal session token | From when the user connects until an hour at most after they leave | Whatever the user can, anywhere in VCF Automation, not only in this vSphere Namespace |
+| The user's portal session token | While the user's terminal is connected and in use: the page has the pod forget it when they leave, sign the toolbox out, or type nothing for 30 minutes. If the page cannot (a tab closed at once, a lost connection), until it expires, an hour at most | Whatever the user can, anywhere in VCF Automation, not only in this vSphere Namespace |
 | A cluster certificate in the user's name | Ten minutes at most | Whatever the user can in that cluster |
 
 What the page does check is that the pod it gives the session token to is the user's toolbox, and

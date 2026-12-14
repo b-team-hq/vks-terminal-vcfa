@@ -10,6 +10,8 @@ const usage = `usage: vks-terminal-auth COMMAND
 
 Commands (in a toolbox pod made by VKS Terminal):
   token       save the portal session token read from standard input (the page runs this)
+  forget      remove the portal session token and the cached cluster credential (the page runs
+              this when you leave it, sign out of the toolbox, or stop typing for a while)
   setup       write the kubectl contexts portal:<cluster> and portal:<vSphere Namespace>,
               unless the kubeconfig exists already (the pod's start runs this)
   credential  kubectl's credential plugin for portal:<cluster>: a short-lived client
@@ -32,6 +34,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, e *Env) int {
 	switch args[0] {
 	case "token":
 		err = e.token(stdin)
+	case "forget":
+		err = e.state.Forget()
 	case "setup":
 		err = e.setup(stdout)
 	case "credential":

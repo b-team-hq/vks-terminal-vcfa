@@ -206,7 +206,12 @@ export function toolboxObjects(o: {
     data['ca.crt'] = o.settings.ca;
   }
   const configMap = { apiVersion: 'v1', kind: 'ConfigMap', metadata, data };
-  const writable = (n: string) => ({ name: n, emptyDir: {} });
+  // The state volume (the session token and the cluster certificate) is in memory, never on the
+  // pod's disk.
+  const writable = (n: string, memory?: boolean) => ({
+    name: n,
+    emptyDir: memory ? { medium: 'Memory', sizeLimit: '16Mi' } : {},
+  });
   // A vSphere Pod's size is its limits; CPU and memory requests would become vSphere reservations.
   // The image's user (toolbox, 1000) without privileges, on a read-only root filesystem: the
   // image's start needs only the settings (/opt/vks-terminal) and three writable directories.
@@ -250,7 +255,7 @@ export function toolboxObjects(o: {
       volumes: toolboxVolumes(name).map((v) =>
         v.configMap
           ? { name: v.name, configMap: { name: v.configMap, defaultMode: 0o444 } }
-          : writable(v.name),
+          : writable(v.name, v.memory),
       ),
     },
   };
@@ -258,10 +263,12 @@ export function toolboxObjects(o: {
 }
 
 /** The volumes of a toolbox pod named NAME, and where its container mounts them. */
-function toolboxVolumes(name: string): { name: string; mountPath: string; configMap?: string }[] {
+function toolboxVolumes(
+  name: string,
+): { name: string; mountPath: string; configMap?: string; memory?: boolean }[] {
   return [
     { name: 'settings', mountPath: '/opt/vks-terminal', configMap: name },
-    { name: 'state', mountPath: '/var/lib/vks-terminal' },
+    { name: 'state', mountPath: '/var/lib/vks-terminal', memory: true },
     { name: 'home', mountPath: '/home/toolbox' },
     { name: 'tmp', mountPath: '/tmp' },
   ];
@@ -324,7 +331,10 @@ export function toolboxMismatch(pod: PodObject, user: string, image: string): st
     const keys = Object.keys(v).filter((k) => k !== 'name');
     const ok = want?.configMap
       ? keys.length === 1 && v.configMap?.name === want.configMap
-      : keys.length === 1 && v.emptyDir !== undefined;
+      : keys.length === 1 &&
+        v.emptyDir !== undefined &&
+        // The session token goes only into memory (an earlier version kept it on disk).
+        (!want?.memory || (v.emptyDir as { medium?: string }).medium === 'Memory');
     if (!ok) {
       return `its volume ${v.name} is not what a toolbox has`;
     }

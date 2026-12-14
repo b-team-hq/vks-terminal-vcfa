@@ -27,6 +27,13 @@ import { Vcfa, VsphereNamespace, message } from './vcfa';
  */
 type State = 'preparing' | 'connected' | 'stopped' | 'failed';
 
+/**
+ * Disconnect after this long without a keystroke, and have the toolbox pod forget the user's
+ * session token: an open terminal left alone would otherwise keep a live token in the pod for as
+ * long as the portal session lasts. The shell keeps running; Reconnect returns to it.
+ */
+export const IDLE_MS = 30 * 60_000;
+
 /** Reconnect by itself this many times in a row after a dropped connection. */
 const AUTO_RECONNECTS = 3;
 
@@ -55,6 +62,8 @@ class Superseded extends Error {}
         <button type="button" class="btn btn-sm btn-outline"
           [disabled]="state() !== 'stopped' && state() !== 'failed'"
           (click)="start('open')">Reconnect</button>
+        <button type="button" class="btn btn-sm btn-outline" [disabled]="state() !== 'connected'"
+          [title]="signOutTitle" (click)="signOut()">Sign out toolbox</button>
         <button type="button" class="btn btn-sm btn-outline" [disabled]="state() === 'preparing'"
           [title]="recreateTitle" (click)="start('recreate')">Recreate toolbox</button>
         <button type="button" class="btn btn-sm btn-danger-outline"
@@ -86,6 +95,9 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
   private readonly vcfa = inject(Vcfa);
   readonly state = signal<State>('preparing');
   readonly status = signal('');
+  readonly signOutTitle =
+    'Disconnect and remove your portal session from your toolbox pod; ' +
+    'its shell keeps running, and Reconnect signs it in again';
   readonly recreateTitle =
     'Delete your toolbox pod and create it again with the current settings (files in it are lost)';
   /**
@@ -101,6 +113,8 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
   private run = 0;
   private reconnects = 0;
   private openedAt = 0;
+  /** When the user last typed (or opened the terminal), for IDLE_MS. */
+  private lastInput = Date.now();
   /** What the current connection was made for, to make it again at another size. */
   private link?: { run: number; ns: VsphereNamespace; name: string; shell: string; size: string };
   /** The toolbox pod of the current run, checked before each session token it gets. */
@@ -134,14 +148,23 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
     this.observer = new ResizeObserver(() => this.refit());
     this.observer.observe(this.screen.nativeElement);
     this.watchPixelRatio();
-    this.term.onData((d) => this.session?.send(d));
-    this.term.onBinary((d) => this.session?.sendBinary(d));
+    this.term.onData((d) => {
+      this.lastInput = Date.now();
+      this.session?.send(d);
+    });
+    this.term.onBinary((d) => {
+      this.lastInput = Date.now();
+      this.session?.sendBinary(d);
+    });
+    window.addEventListener('pagehide', this.pageHidden);
     this.term.onResize(() => this.resized());
     this.tokenTimer = setInterval(() => this.renewToken(), TOKEN_CHECK_MS);
     void this.start('open');
   }
 
   ngOnDestroy(): void {
+    this.forgetOnLeave();
+    window.removeEventListener('pagehide', this.pageHidden);
     this.run++;
     clearTimeout(this.resizeTimer);
     clearInterval(this.tokenTimer);
@@ -149,6 +172,50 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
     this.observer?.disconnect();
     this.pixelRatio?.removeEventListener('change', this.pixelRatioChanged);
     this.term?.dispose();
+  }
+
+  /** The tab is closing or being put away: have the pod forget the token, if there is time. */
+  private readonly pageHidden = (): void => this.forgetOnLeave();
+
+  /**
+   * Leaving the page: has the pod forget the user's session token, best effort (a tab that is
+   * closing may not get the request out; the token then lasts until it expires, an hour at most).
+   * The shell keeps running; opening the terminal again passes a token again.
+   */
+  private forgetOnLeave(): void {
+    const l = this.link;
+    if (l && l.run === this.run) {
+      void this.sessionToken.forget(l.ns, l.name).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Disconnects and has the pod forget the user's session token: Sign out toolbox, or IDLE_MS
+   * without a keystroke. The shell keeps running; Reconnect passes a token again.
+   */
+  async signOut(why = 'Signed out of your toolbox'): Promise<void> {
+    const l = this.link;
+    if (!l || l.run !== this.run) {
+      return;
+    }
+    const run = this.newRun();
+    this.note(`\r\n[${why}]`);
+    this.state.set('stopped');
+    this.status.set(
+      `${why}: your portal session was removed from your toolbox pod. ` +
+        'Your shell keeps running; Reconnect returns to it and signs it in again.',
+    );
+    try {
+      await this.sessionToken.forget(l.ns, l.name);
+    } catch (e) {
+      if (run === this.run) {
+        this.tokenNote.set(
+          `Could not remove your portal session from your toolbox: ${message(e)}. ` +
+            'It lasts until it expires (an hour at most). ' +
+            '(A toolbox from an earlier VKS Terminal version cannot: Recreate toolbox.)',
+        );
+      }
+    }
   }
 
   /**
@@ -243,6 +310,7 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
     }
     if (mode !== 'reconnect') {
       this.reconnects = 0;
+      this.lastInput = Date.now();
     }
     const run = this.newRun();
     this.status.set('');
@@ -303,12 +371,17 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * Called every TOKEN_CHECK_MS: passes a renewed session token on while the terminal is connected.
+   * Called every TOKEN_CHECK_MS: passes a renewed session token on while the terminal is connected,
+   * or, after IDLE_MS without a keystroke, signs the toolbox out.
    */
   private renewToken(): void {
     const l = this.link;
     const pod = this.toolbox;
     if (l && pod && l.run === this.run && this.state() === 'connected') {
+      if (Date.now() - this.lastInput >= IDLE_MS) {
+        void this.signOut(`Disconnected after ${IDLE_MS / 60_000} minutes without typing`);
+        return;
+      }
       void this.sessionToken.send(
         l.ns,
         l.name,

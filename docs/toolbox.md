@@ -66,7 +66,7 @@ clis:
     vi: 9.1.0016
     vks-terminal-auth: 0.7.0
     yq: 4.54.3
-# kubectl acts as you while VKS Terminal is connected, and for up to an hour after
+# kubectl acts as you while VKS Terminal is connected and in use, until you leave it
 # (vks-terminal-auth status). For another context: kubectl --context <name> ...
 ```
 

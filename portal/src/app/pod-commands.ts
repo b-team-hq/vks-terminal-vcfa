@@ -51,3 +51,9 @@ export function shellCommand(shell: string, rows: number, cols: number): string[
  * token` (auth/ in this repository; see runExec).
  */
 export const TOKEN_COMMAND = ['/usr/local/bin/vks-terminal-auth', 'token'];
+
+/**
+ * The command that removes the user's session token, and the cluster certificate made from it,
+ * from the pod: `vks-terminal-auth forget`.
+ */
+export const FORGET_COMMAND = ['/usr/local/bin/vks-terminal-auth', 'forget'];
