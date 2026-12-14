@@ -45,7 +45,7 @@ usage: install-plugin.ps1 [options] [-Org ORG[,ORG...] | -AllOrgs] [-Plugin ZIP]
 
   -Vcfa URL               VCF Automation, e.g. https://vcfa.example.com (default: asked)
   -Org ORG[,ORG...]       publish the plugin to these organizations (default: asked)
-  -AllOrgs                publish it to every organization
+  -AllOrgs                publish it to every organization (not with -Org)
   -Ca FILE                the PEM CA that signs VCF Automation's certificate; toolbox pods trust it
                           too (default: the root CA of its certificate, once you have checked its
                           fingerprint)
@@ -53,7 +53,7 @@ usage: install-plugin.ps1 [options] [-Org ORG[,ORG...] | -AllOrgs] [-Plugin ZIP]
   -Registry REGISTRY      a private registry with a copy of this release (see docs/air-gap.md), such
                           as registry.example.com: toolbox pods pull ghcr.io/<owner>/<path> from
                           REGISTRY/<path> instead, by the same digest (default: ghcr.io)
-  -Remove                 delete the plugin
+  -Remove                 delete the plugin, for every organization (no -Org or -AllOrgs)
   -Yes                    answer yes to every question, except whether to trust a CA
   -Plugin ZIP             the plugin (default: this release's, checked against its SHA256SUMS)
 
@@ -405,6 +405,9 @@ function Wait-Until([int]$Tries, [int]$Seconds, [scriptblock]$Script) {
 if ($Help) { Show-Usage; return }
 $mode = 'install'
 if ($Remove) { $mode = 'remove' }
+# Where to publish is one choice, made before anything is asked or sent.
+if ($Org -and $AllOrgs) { Stop-Install '-Org and -AllOrgs cannot go together: pass the organizations, or -AllOrgs. Changed nothing.' }
+if ($Remove -and ($Org -or $AllOrgs)) { Stop-Install '-Remove removes the plugin for every organization, and takes no -Org or -AllOrgs. Changed nothing.' }
 $address = '^https://[A-Za-z0-9.-]+(:[0-9]+)?$'
 $url = $Vcfa
 if (-not $url) { $url = Read-Answer "VCF Automation's address (e.g. https://vcfa.example.com)" 'pass -Vcfa URL' }

@@ -27,7 +27,7 @@ usage: install-plugin [options] [--org ORG ... | --all-orgs] [PLUGIN_ZIP]
 
   --vcfa URL            VCF Automation, e.g. https://vcfa.example.com (default: asked)
   --org ORG             publish the plugin to this organization (repeatable; default: asked)
-  --all-orgs            publish it to every organization
+  --all-orgs            publish it to every organization (not with --org)
   --ca FILE             the PEM CA that signs VCF Automation's certificate; toolbox pods trust it
                         too (default: the root CA VCF Automation sends, once you have checked its
                         fingerprint)
@@ -36,7 +36,7 @@ usage: install-plugin [options] [--org ORG ... | --all-orgs] [PLUGIN_ZIP]
                         as registry.example.com: toolbox pods pull ghcr.io/<owner>/<path> from
                         REGISTRY/<path> instead, by the same digest (default: ghcr.io)
   --resolve HOST:443:IP passed to curl, for a name this machine cannot resolve
-  --remove              delete the plugin
+  --remove              delete the plugin, for every organization (no --org or --all-orgs)
   --yes                 answer yes to every question, except whether to trust a CA
   PLUGIN_ZIP            the plugin (default: this release's, checked against its SHA256SUMS)
 
@@ -179,6 +179,13 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# Where to publish is one choice, made before anything is asked or sent.
+if [ ${#orgs[@]} -gt 0 ] && [ -n "$all_orgs" ]; then
+  die "--org and --all-orgs cannot go together: pass the organizations, or --all-orgs. Changed nothing."
+fi
+if [ "$mode" = remove ] && { [ ${#orgs[@]} -gt 0 ] || [ -n "$all_orgs" ]; }; then
+  die "--remove removes the plugin for every organization, and takes no --org or --all-orgs. Changed nothing."
+fi
 for c in curl jq openssl unzip zip; do command -v "$c" >/dev/null 2>&1 || die "needs $c"; done
 address='^https://[A-Za-z0-9.-]+(:[0-9]+)?$'
 [ -n "$vcfa" ] || vcfa=$(ask_for "VCF Automation's address (e.g. https://vcfa.example.com)" "pass --vcfa URL")
