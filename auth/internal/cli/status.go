@@ -16,7 +16,9 @@ import (
 // without printing either.
 func (e *Env) status(w io.Writer) error {
 	now := e.now()
-	if token, err := e.state.ReadToken(); err != nil {
+	token, err := e.state.ReadToken()
+	if err != nil {
+		token = ""
 		fmt.Fprintln(w, "portal session: none (open this toolbox in VKS Terminal)")
 	} else if exp, ok := jwtExpiry(token); ok {
 		fmt.Fprintln(w, "portal session:", validity(exp, now))
@@ -31,7 +33,7 @@ func (e *Env) status(w io.Writer) error {
 		return nil
 	}
 	cctx, _ := kubectl.ContextNames(s)
-	if c := e.state.ReadCredential(); c != nil {
+	if c := e.state.ReadCredential(token); c != nil {
 		fmt.Fprintf(w, "cluster credential (%s): %s\n", cctx, validity(c.Expiry(), now))
 	} else {
 		fmt.Fprintf(w, "cluster credential (%s): none yet (kubectl asks for one when it needs it)\n", cctx)

@@ -15,7 +15,7 @@ func TestStatus(t *testing.T) {
 	}
 	claims := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, testNow.Add(30*time.Minute).Unix())))
 	f.write("state/portal-token", "e30."+claims+".sig")
-	f.write("state/cluster-credential.json", execCredentialJSON("2026-12-10T12:10:00Z"))
+	f.write("state/cluster-credential.json", cacheJSON("e30."+claims+".sig", "2026-12-10T12:10:00Z"))
 	if _, out, _ := f.run("", "status"); out != "portal session: valid until 12:30:00 UTC (30m0s left)\n"+
 		"cluster credential (portal:my-cluster): valid until 12:10:00 UTC (10m0s left)\n" {
 		t.Errorf("saved: %q", out)
