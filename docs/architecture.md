@@ -47,9 +47,19 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
   characters get no toolbox.
 - **Only the user's own.** Annotation `vks-terminal/user` names the user; the page lists and opens
   only the user's own pods.
+- **Checked before it gets the session.** Whoever creates a pod sets its name and annotation, so
+  neither proves the pod is the user's toolbox. Before it passes the session token, each time, the
+  page checks the pod is the one it checked when the toolbox became ready (the same UID), runs this
+  version's image (by digest, in a release, and the digest the pod reports it ran), has one
+  container with the image's own command, no environment, hooks, other containers, other volumes
+  or service account token, and that its ConfigMap holds the settings the page gave it. A pod that
+  fails any of these gets nothing; **Recreate toolbox** replaces it. That includes a pod an earlier
+  version of VKS Terminal made.
 - **Locked down.** It runs as the image's user (1000), without privileges or capabilities, on a
   read-only root filesystem, with three emptyDir volumes: `/var/lib/vks-terminal`, `/home/toolbox`
-  and `/tmp`.
+  and `/tmp`. It gets no service account token and no service environment variables
+  (`automountServiceAccountToken` and `enableServiceLinks` are false), so kubectl has no
+  credential but the user's to fall back on.
 - **No reservations.** Its 2 CPUs, 2 GiB of memory and 4 GiB of disk are limits, with zero CPU and
   memory requests: a vSphere Pod's requests become vSphere reservations.
 - **Replaced when it has ended.** A pod that has ended (Failed, for example evicted for lack of
