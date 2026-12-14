@@ -433,8 +433,20 @@ export class Vcfa {
     return `${scheme}://${location.host}${this.core(ns)}/pods/${enc(pod)}/exec?${q}`;
   }
 
-  /** The plugin's environment settings (assets/config.json), read once. */
+  /**
+   * The plugin's environment settings (assets/config.json), read once. A read that fails is not
+   * kept: the next call (Refresh, Reconnect) reads them again.
+   */
   settings(): Promise<PluginSettings> {
-    return (this.settings$ ??= readSettings());
+    if (!this.settings$) {
+      const read = readSettings();
+      this.settings$ = read;
+      read.catch(() => {
+        if (this.settings$ === read) {
+          this.settings$ = undefined;
+        }
+      });
+    }
+    return this.settings$;
   }
 }
