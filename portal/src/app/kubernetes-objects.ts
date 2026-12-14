@@ -30,13 +30,20 @@ export interface ClusterObject {
 }
 export interface PodObject {
   metadata: Meta;
-  spec?: { containers?: { name?: string; image?: string }[] };
+  spec?: {
+    automountServiceAccountToken?: boolean;
+    containers?: { name?: string; image?: string; command?: string[]; args?: string[] }[];
+    initContainers?: unknown[];
+    ephemeralContainers?: unknown[];
+    volumes?: { name?: string; configMap?: { name?: string }; emptyDir?: object }[];
+  };
   status?: {
     phase?: string;
     reason?: string;
     message?: string;
     conditions?: { type: string; status: string; reason?: string; message?: string }[];
     containerStatuses?: {
+      imageID?: string;
       restartCount?: number;
       state?: {
         waiting?: { reason?: string; message?: string };

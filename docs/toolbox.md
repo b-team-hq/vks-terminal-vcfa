@@ -66,7 +66,7 @@ clis:
     vi: 9.1.0016
     vks-terminal-auth: 0.7.0
     yq: 4.54.3
-# kubectl acts as you while VKS Terminal is connected, and for up to an hour after
+# kubectl acts as you while VKS Terminal is connected and in use, until you leave it
 # (vks-terminal-auth status). For another context: kubectl --context <name> ...
 ```
 
@@ -150,7 +150,8 @@ An image is about 1.4 GB unpacked; all but about 200 MB of it is in the shared l
 registry or a node that has one image stores the others' shared part only once. (The build dates
 every file 1970, so that builds of the same sources give the same layers.) The build copies
 vks-terminal-auth and the licence files from the vks-terminal-auth image of the same version:
-built from `auth/` first, or in a release the image the release has just published, by digest.
+built from `auth/` first (a release does the same: the build is reproducible, so it is the binary the
+release publishes).
 It builds toolbox-info itself, from `image/toolbox-info/`, with the Go image `auth/` builds with,
 once its tests pass.
 

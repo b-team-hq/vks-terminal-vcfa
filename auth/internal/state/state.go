@@ -36,6 +36,17 @@ func (d Dir) SaveToken(token string) error {
 	return safefile.Write(d.TokenFile(), []byte(token), 0o600)
 }
 
+// Forget removes the portal session token and the cached cluster credential, so that kubectl in
+// the pod no longer acts as the user until the page gives it a token again.
+func (d Dir) Forget() error {
+	for _, f := range []string{d.TokenFile(), d.CredentialFile()} {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 // ReadCredential is the cached cluster credential, or nil if there is none with a readable expiry.
 func (d Dir) ReadCredential() *kubectl.ExecCredential {
 	var c kubectl.ExecCredential

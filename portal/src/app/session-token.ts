@@ -1,8 +1,10 @@
 // Keeps kubectl in the user's toolbox pod acting as the user: passes the user's portal session
 // token to the pod's `vks-terminal-auth token` (on its standard input, never in the address), when
-// the terminal connects and whenever the portal has renewed the token since. Once the page is gone,
-// the pod keeps the last token it was given until that expires (an hour at most).
-import { TOKEN_COMMAND } from './pod-commands';
+// the terminal connects and whenever the portal has renewed the token since. When the user leaves
+// the page, signs the toolbox out or stops typing, the page has the pod forget it
+// (`vks-terminal-auth forget`). If that cannot run (the tab was closed, the connection is gone), the
+// pod keeps the last token it was given until that expires (an hour at most).
+import { FORGET_COMMAND, TOKEN_COMMAND } from './pod-commands';
 import { runExec } from './pod-exec';
 import { type Vcfa, type VsphereNamespace, message } from './vcfa';
 
@@ -23,12 +25,25 @@ export class SessionTokenRelay {
   private tokenSent = '';
   private tokenRefused = { token: '', at: 0 };
   private tokenBusy = false;
+  /** The token on its way to the pod, if one is: forget() waits for it, so it cannot land after. */
+  private inflight: Promise<void> = Promise.resolve();
 
   /** REPORT gets why the pod's kubectl is not acting as the user, or '' once it is. */
   constructor(
     private readonly vcfa: Vcfa,
     private readonly report: (note: string) => void,
   ) {}
+
+  /**
+   * Has toolbox pod NAME remove the session token and the cluster certificate it holds. Resolves
+   * once the pod has, and rejects if it could not (a toolbox from an earlier version has no
+   * `forget`).
+   */
+  async forget(ns: VsphereNamespace, name: string): Promise<void> {
+    this.reset();
+    await this.inflight;
+    await runExec(this.vcfa.execUrl(ns, name, FORGET_COMMAND, { tty: false }), '', 15_000);
+  }
 
   /** Forgets which token the pod has and which it refused, for a new connection. */
   reset(): void {
@@ -39,18 +54,32 @@ export class SessionTokenRelay {
   /**
    * Gives toolbox pod NAME the user's current session token, unless it has it already. A token
    * that expires within renewMs is renewed through the portal first. CURRENT says whether the
-   * connection this is for is still the page's current one.
+   * connection this is for is still the page's current one; VERIFY throws unless the pod is still
+   * the toolbox that was checked.
    */
-  async send(
+  send(
     ns: VsphereNamespace,
     name: string,
     renewMs: number,
     current: () => boolean,
+    verify: () => Promise<void>,
   ): Promise<void> {
     if (this.tokenBusy) {
-      return;
+      return this.inflight;
     }
     this.tokenBusy = true;
+    this.inflight = this.sendNow(ns, name, renewMs, current, verify);
+    return this.inflight;
+  }
+
+  /** send(), once no other is under way. Never rejects. */
+  private async sendNow(
+    ns: VsphereNamespace,
+    name: string,
+    renewMs: number,
+    current: () => boolean,
+    verify: () => Promise<void>,
+  ): Promise<void> {
     let token = '';
     try {
       token = await this.vcfa.token(renewMs || undefined);
@@ -62,6 +91,8 @@ export class SessionTokenRelay {
       ) {
         return;
       }
+      // The pod must still be the toolbox that was checked (ToolboxPod.verify), every time.
+      await verify();
       await runExec(this.vcfa.execUrl(ns, name, TOKEN_COMMAND, { tty: false }), `${token}\n`);
       if (current()) {
         this.tokenSent = token;

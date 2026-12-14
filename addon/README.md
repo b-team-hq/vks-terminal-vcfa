@@ -63,7 +63,7 @@ kubectl patch addoninstall vks-terminal -n my-namespace --type=json \
 ## Give groups rights in a cluster
 
 VCF Automation's `edit-<id>-<project>@<id>.net` group is cluster-admin in its VKS clusters already.
-For other groups, set `{group, clusterRole}` pairs in
+For other groups, set `{group, clusterRole}` pairs, with `namespace` to limit one to a namespace, in
 [`vsphere-namespace/addonconfig.yaml`](vsphere-namespace/addonconfig.yaml) and apply it.
 `kubectl auth whoami` in a toolbox shows a user's groups as the cluster sees them.
 
@@ -71,7 +71,7 @@ For other groups, set `{group, clusterRole}` pairs in
 
 | Value | Default | Meaning |
 | --- | --- | --- |
-| `rbac.bindings` | `[]` | `{group, clusterRole}` pairs. Each makes ClusterRoleBinding `vks-terminal:<cluster role>:<group>` in the cluster. |
+| `rbac.bindings` | `[]` | `{group, clusterRole[, namespace]}` entries. Each makes ClusterRoleBinding `vks-terminal:<cluster role>:<group>` in the cluster or, with `namespace`, RoleBinding `vks-terminal:<cluster role>:<group>` in that namespace (which must exist). Kubernetes' own `system:` groups are refused: `system:authenticated`, for one, is every user and service account of the cluster. Bind `cluster-admin` only to a group whose members you would make cluster administrators. |
 | `toolbox.imageRepository` | `<PULL>/vks-terminal/vks-terminal` | The toolbox images ([../image](../image/README.md)) |
 
 VKS also makes ConfigMap `<cluster>-vks-terminal` in the cluster's vSphere Namespace, with

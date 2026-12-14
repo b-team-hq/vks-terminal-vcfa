@@ -56,8 +56,9 @@ install failed` each time.
 
 ## Build with a published vks-terminal-auth
 
-To skip building `../auth`, name a vks-terminal-auth image, such as a release's, by digest. A
-release builds its images this way, with the vks-terminal-auth it has just published.
+To skip building `../auth`, name a vks-terminal-auth image, such as a release's, by digest. (A
+release builds `../auth` in each image's job instead, in a job that may not publish; the build is
+reproducible, so the binary is the one the release publishes.)
 
 ```bash
 make AUTH_IMAGE=ghcr.io/b-team-hq/vks-terminal/vks-terminal-auth@sha256:…

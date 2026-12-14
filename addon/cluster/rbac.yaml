@@ -1,16 +1,31 @@
-#! One ClusterRoleBinding per rbac.bindings entry: the group gets the cluster role in the whole
-#! cluster. kapp removes a binding when its entry goes, and all of them with the add-on.
+#! One binding per rbac.bindings entry: the group gets the cluster role in the whole cluster
+#! (a ClusterRoleBinding), or with namespace, in that namespace only (a RoleBinding there, which needs
+#! the namespace to exist). kapp removes a binding when its entry goes, and all of them with the add-on.
+#!
+#! Kubernetes' own system: groups are refused: system:authenticated, for one, is every user and
+#! every service account of the cluster, so a binding for it would give its role to all of them.
 #@ load("@ytt:data", "data")
 #@ load("@ytt:assert", "assert")
 #@ for b in data.values.rbac.bindings:
 #@   if not b.group or not b.clusterRole:
 #@     assert.fail("rbac.bindings: every entry needs a group and a clusterRole")
 #@   end
+#@   if b.group.startswith("system:"):
+#@     assert.fail("rbac.bindings: " + b.group + " is one of Kubernetes' own groups, not a VCF Automation group")
+#@   end
+#@   name = "vks-terminal:" + b.clusterRole + ":" + b.group.replace("/", "-").replace("%", "-")
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+#@ if b.namespace:
+kind: RoleBinding
+#@ else:
 kind: ClusterRoleBinding
+#@ end
 metadata:
-  name: #@ "vks-terminal:" + b.clusterRole + ":" + b.group.replace("/", "-").replace("%", "-")
+  name: #@ name
+  #@ if b.namespace:
+  namespace: #@ b.namespace
+  #@ end
   labels:
     app.kubernetes.io/name: vks-terminal
     app.kubernetes.io/managed-by: vks-terminal-addon

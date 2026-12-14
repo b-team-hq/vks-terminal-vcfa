@@ -48,9 +48,24 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
   characters get no toolbox.
 - **Only the user's own.** Annotation `vks-terminal/user` names the user; the page lists and opens
   only the user's own pods.
+- **Checked before it gets the session.** Whoever creates a pod sets its name and annotation, so
+  neither proves the pod is the user's toolbox. Before it passes the session token, each time, the
+  page checks the pod is the one it checked when the toolbox became ready (the same UID), runs this
+  version's image (by digest, in a release), has one container with the image's own command, no
+  environment, hooks, other containers, other volumes or service account token, has its state
+  volume in memory, and that its ConfigMap holds the settings the page gave it. A pod that fails
+  any of these gets nothing; **Recreate toolbox** replaces it. That includes a pod an earlier
+  version of VKS Terminal made.
+  The image check is on the pod's spec: a vSphere Pod's `status.containerStatuses[].imageID` is
+  not a digest (on VCF 9.1 it reads like `vks-terminal-5345aed…-v28253`), so the page cannot
+  check which image the node actually ran. It compares a digest there only where a pod reports
+  one.
 - **Locked down.** It runs as the image's user (1000), without privileges or capabilities, on a
-  read-only root filesystem, with three emptyDir volumes: `/var/lib/vks-terminal`, `/home/toolbox`
-  and `/tmp`.
+  read-only root filesystem, with three emptyDir volumes: `/var/lib/vks-terminal` (in memory, 16
+  MiB, so the session token and the cluster certificate never reach a disk), `/home/toolbox` and
+  `/tmp`. It gets no service account token and no service environment variables
+  (`automountServiceAccountToken` and `enableServiceLinks` are false), so kubectl has no
+  credential but the user's to fall back on.
 - **No reservations.** Its 2 CPUs, 2 GiB of memory and 4 GiB of disk are limits, with zero CPU and
   memory requests: a vSphere Pod's requests become vSphere reservations.
 - **Replaced when it has ended.** A pod that has ended (Failed, for example evicted for lack of
@@ -59,8 +74,9 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
 - **Kept when it is out of date.** A pod made by an earlier VKS Terminal version, or that runs
   another image than the page would start now (the cluster moved to another Kubernetes minor
   version, or the plugin to another registry), keeps running with the user's files and shell. The
-  page never replaces it by itself: the cluster list marks it "out of date", the terminal says why,
-  and **Recreate toolbox** updates it.
+  page never replaces it by itself: the cluster list marks it "out of date", and **Recreate
+  toolbox** updates it. Until then, one that fails the check above gets no session, and the
+  terminal says why.
 - **No administrator kubeconfig.** The page reads only the cluster's API server address and CA from
   the cluster's kubeconfig Secret, and keeps nothing else of it.
 
@@ -85,7 +101,11 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
   are sent once it is open.
 - **Emoji fit.** The terminal uses Unicode 11 character widths, so emoji such as k9s's take the two
   cells programs in the pod expect, and falls back to the system's emoji font for them.
-- **The buttons.** **Reconnect** returns to the user's shell (the pod keeps running). **Recreate
+- **It signs out when left alone.** After 30 minutes without a keystroke, the page disconnects and
+  has the pod forget the session token ([below](#the-session-token)). The shell keeps running;
+  **Reconnect** returns to it. Output alone does not count as use.
+- **The buttons.** **Reconnect** returns to the user's shell (the pod keeps running). **Sign out
+  toolbox** disconnects and has the pod forget the session token, as an idle terminal does. **Recreate
   toolbox** makes a new pod with the current settings; its shells and files are lost. **Remove
   toolbox** deletes the pod and its ConfigMap.
 
@@ -103,8 +123,15 @@ JSON: the cluster, kubectl's contexts, and the CLIs with their versions
 - **The pod keeps it in a file.** `vks-terminal-auth token` takes one line of at most 64 KiB and
   saves it as `/var/lib/vks-terminal/portal-token`, mode 600. The token is never in an address or a
   command line.
-- **It lasts an hour.** Both contexts work while the terminal is connected and for up to an hour
-  after.
+- **The pod forgets it.** When the user leaves the page, clicks **Sign out toolbox**, or types
+  nothing for 30 minutes, the page runs `vks-terminal-auth forget` in the pod, which removes the
+  token and the cached cluster certificate. A token on its way to the pod lands first, never after.
+  Both contexts then stop working until the terminal connects again.
+- **Or it expires.** If the page cannot reach the pod as it goes (a tab closed at once, a lost
+  connection, a toolbox from an earlier version without `forget`), the token works until it
+  expires, an hour at most. Signing out of the portal does not reach the pod either, except as
+  leaving the page. Whether VCF Automation still accepts a token after its user signs out is up to
+  VCF Automation.
 - **A refused token.** If the pod refuses the token (a toolbox from an earlier version may), a
   warning under the bar says so; **Recreate toolbox** fixes it. The page tries the same token again
   after five minutes.
@@ -148,7 +175,7 @@ between versions.
 | Writable volumes | `/home/toolbox`, `/tmp`, `/var/lib/vks-terminal` (`$VKS_TERMINAL_STATE`) |
 | Start | `vks-terminal: ready` or `vks-terminal: install failed` in the log |
 | Shell | `bash -l` under `dtach`, with `ps`, `setsid` and `stty` |
-| Token | `vks-terminal-auth token`, one line on standard input |
+| Token | `vks-terminal-auth token`, one line on standard input; `vks-terminal-auth forget` removes it |
 
 ## The menu entry
 

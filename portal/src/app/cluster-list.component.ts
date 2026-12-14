@@ -45,7 +45,8 @@ interface Row {
     </p>
     <p class="vks-note">
       Your toolbox pod runs in the cluster's vSphere Namespace: anyone who can run commands in its
-      pods can use it, and your portal session while you are connected and for up to an hour after.
+      pods can use it, and your portal session while you are connected and using it (after you
+      leave, for up to an hour if the page could not remove it).
     </p>
     @if (error()) {
       <div class="alert alert-danger" role="alert">
@@ -214,8 +215,8 @@ export class ClusterListComponent implements OnInit {
       if (why) {
         row.toolbox += ' (out of date)';
         row.toolboxTitle =
-          `Out of date: ${why}. It keeps working; ` +
-          'open the terminal and Recreate toolbox to update it (its files and shell are lost).';
+          `Out of date: ${why}. ` +
+          'Open the terminal and Recreate toolbox to update it (its files and shell are lost).';
       }
     }
     return row;

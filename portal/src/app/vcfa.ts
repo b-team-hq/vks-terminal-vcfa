@@ -367,6 +367,18 @@ export class Vcfa {
     }
   }
 
+  /** A ConfigMap's data, or undefined if there is no such ConfigMap. */
+  async configMap(ns: VsphereNamespace, name: string): Promise<Record<string, string> | undefined> {
+    try {
+      return (await this.get<DataObject>(`${this.core(ns)}/configmaps/${enc(name)}`)).data ?? {};
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) {
+        return undefined;
+      }
+      throw e;
+    }
+  }
+
   /** Creates or replaces a ConfigMap. */
   async putConfigMap(ns: VsphereNamespace, cm: { metadata: { name: string } }): Promise<void> {
     try {

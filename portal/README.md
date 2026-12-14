@@ -124,7 +124,7 @@ environment.
 | `src/app/home.component.ts`, `shell.component.ts` | The page's frame, holding the cluster list or the terminal |
 | `src/app/kubernetes-objects.ts` | The parts of the Kubernetes objects the page reads |
 | `src/app/plugin-settings.ts` | The settings `install-plugin` adds (`assets/config.json`) |
-| `src/app/pod-commands.ts` | The commands the page runs in the pod: the user's shell, and `vks-terminal-auth token` |
+| `src/app/pod-commands.ts` | The commands the page runs in the pod: the user's shell, `vks-terminal-auth token` and `vks-terminal-auth forget` |
 | `src/app/pod-exec.ts` | The exec websocket protocol: a shell in a terminal, or a command without one |
 | `src/app/session-token.ts` | Passes the user's session token to the pod |
 | `src/app/terminal-view.component.ts`, `.css` | The terminal (xterm.js), its buttons, reconnecting and resizing |
