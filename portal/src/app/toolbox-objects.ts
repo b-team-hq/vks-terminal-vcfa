@@ -297,7 +297,8 @@ export function toolboxMismatch(pod: PodObject, user: string, image: string): st
   if (c.image !== image) {
     return `it runs image ${c.image || 'none'}, not ${image}`;
   }
-  // The digest the node actually ran, where it reports one.
+  // The digest the node actually ran, where it reports one. A vSphere Pod reports none (its imageID
+  // reads like vks-terminal-5345aed...-v28253, on VCF 9.1), so there only the spec's image counts.
   const at = image.indexOf('@sha256:');
   const ran = /@(sha256:[0-9a-f]{64})/.exec(pod.status?.containerStatuses?.[0]?.imageID ?? '')?.[1];
   if (at >= 0 && ran && ran !== image.slice(at + 1)) {

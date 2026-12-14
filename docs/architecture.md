@@ -50,11 +50,15 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
 - **Checked before it gets the session.** Whoever creates a pod sets its name and annotation, so
   neither proves the pod is the user's toolbox. Before it passes the session token, each time, the
   page checks the pod is the one it checked when the toolbox became ready (the same UID), runs this
-  version's image (by digest, in a release, and the digest the pod reports it ran), has one
-  container with the image's own command, no environment, hooks, other containers, other volumes
-  or service account token, its state volume in memory, and that its ConfigMap holds the settings the page gave it. A pod that
-  fails any of these gets nothing; **Recreate toolbox** replaces it. That includes a pod an earlier
+  version's image (by digest, in a release), has one container with the image's own command, no
+  environment, hooks, other containers, other volumes or service account token, has its state
+  volume in memory, and that its ConfigMap holds the settings the page gave it. A pod that fails
+  any of these gets nothing; **Recreate toolbox** replaces it. That includes a pod an earlier
   version of VKS Terminal made.
+  The image check is on the pod's spec: a vSphere Pod's `status.containerStatuses[].imageID` is
+  not a digest (on VCF 9.1 it reads like `vks-terminal-5345aed…-v28253`), so the page cannot
+  check which image the node actually ran. It compares a digest there only where a pod reports
+  one.
 - **Locked down.** It runs as the image's user (1000), without privileges or capabilities, on a
   read-only root filesystem, with three emptyDir volumes: `/var/lib/vks-terminal` (in memory, 16
   MiB, so the session token and the cluster certificate never reach a disk), `/home/toolbox` and
