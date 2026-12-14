@@ -54,14 +54,21 @@ export class SessionTokenRelay {
   /**
    * Gives toolbox pod NAME the user's current session token, unless it has it already. A token
    * that expires within renewMs is renewed through the portal first. CURRENT says whether the
-   * connection this is for is still the page's current one.
+   * connection this is for is still the page's current one; VERIFY throws unless the pod is still
+   * the toolbox that was checked.
    */
-  send(ns: VsphereNamespace, name: string, renewMs: number, current: () => boolean): Promise<void> {
+  send(
+    ns: VsphereNamespace,
+    name: string,
+    renewMs: number,
+    current: () => boolean,
+    verify: () => Promise<void>,
+  ): Promise<void> {
     if (this.tokenBusy) {
       return this.inflight;
     }
     this.tokenBusy = true;
-    this.inflight = this.sendNow(ns, name, renewMs, current);
+    this.inflight = this.sendNow(ns, name, renewMs, current, verify);
     return this.inflight;
   }
 
@@ -71,6 +78,7 @@ export class SessionTokenRelay {
     name: string,
     renewMs: number,
     current: () => boolean,
+    verify: () => Promise<void>,
   ): Promise<void> {
     let token = '';
     try {
@@ -83,6 +91,8 @@ export class SessionTokenRelay {
       ) {
         return;
       }
+      // The pod must still be the toolbox that was checked (ToolboxPod.verify), every time.
+      await verify();
       await runExec(this.vcfa.execUrl(ns, name, TOKEN_COMMAND, { tty: false }), `${token}\n`);
       if (current()) {
         this.tokenSent = token;

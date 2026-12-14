@@ -117,6 +117,8 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
   private lastInput = Date.now();
   /** What the current connection was made for, to make it again at another size. */
   private link?: { run: number; ns: VsphereNamespace; name: string; shell: string; size: string };
+  /** The toolbox pod of the current run, checked before each session token it gets. */
+  private toolbox?: ToolboxPod;
   private resizeTimer?: ReturnType<typeof setTimeout>;
   private tokenTimer?: ReturnType<typeof setInterval>;
   private readonly sessionToken = new SessionTokenRelay(this.vcfa, (note) =>
@@ -314,6 +316,7 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
     this.status.set('');
     this.sessionToken.reset();
     this.tokenNote.set('');
+    this.toolbox = undefined;
     try {
       const pod = await ToolboxPod.of(this.vcfa, ns, cluster.name);
       const progress = this.progress(run);
@@ -323,8 +326,15 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
       }
       await pod.ensure(progress);
       await pod.waitReady(progress);
+      this.toolbox = pod;
       this.connect(run, ns, pod.name, shellName(pod.user));
-      void this.sessionToken.send(ns, pod.name, 0, () => run === this.run);
+      void this.sessionToken.send(
+        ns,
+        pod.name,
+        0,
+        () => run === this.run,
+        () => pod.verify(),
+      );
     } catch (e) {
       if (e instanceof Superseded) {
         return;
@@ -366,12 +376,19 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
    */
   private renewToken(): void {
     const l = this.link;
-    if (l && l.run === this.run && this.state() === 'connected') {
+    const pod = this.toolbox;
+    if (l && pod && l.run === this.run && this.state() === 'connected') {
       if (Date.now() - this.lastInput >= IDLE_MS) {
         void this.signOut(`Disconnected after ${IDLE_MS / 60_000} minutes without typing`);
         return;
       }
-      void this.sessionToken.send(l.ns, l.name, TOKEN_RENEW_MS, () => l.run === this.run);
+      void this.sessionToken.send(
+        l.ns,
+        l.name,
+        TOKEN_RENEW_MS,
+        () => l.run === this.run,
+        () => pod.verify(),
+      );
     }
   }
 

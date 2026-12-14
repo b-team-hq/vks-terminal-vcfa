@@ -159,7 +159,11 @@ export function toolboxObjects(o: {
   addon: AddonSettings;
   name: string;
   user: string;
-}): { configMap: { metadata: { name: string } }; pod: object; image: string } {
+}): {
+  configMap: { metadata: { name: string }; data: Record<string, string> };
+  pod: object;
+  image: string;
+} {
   const name = o.name;
   const image = toolboxImage(o.addon, o.cluster, o.settings.registry);
   const env = settingsFile([
@@ -202,7 +206,12 @@ export function toolboxObjects(o: {
     data['ca.crt'] = o.settings.ca;
   }
   const configMap = { apiVersion: 'v1', kind: 'ConfigMap', metadata, data };
-  const writable = (n: string) => ({ name: n, emptyDir: {} });
+  // The state volume (the session token and the cluster certificate) is in memory, never on the
+  // pod's disk.
+  const writable = (n: string, memory?: boolean) => ({
+    name: n,
+    emptyDir: memory ? { medium: 'Memory', sizeLimit: '16Mi' } : {},
+  });
   // A vSphere Pod's size is its limits; CPU and memory requests would become vSphere reservations.
   // The image's user (toolbox, 1000) without privileges, on a read-only root filesystem: the
   // image's start needs only the settings (/opt/vks-terminal) and three writable directories.
@@ -211,6 +220,10 @@ export function toolboxObjects(o: {
     kind: 'Pod',
     metadata,
     spec: {
+      // No service account token and no service environment variables: kubectl in the pod acts
+      // only as the user, and has nothing to fall back on if the user's kubeconfig is missing.
+      automountServiceAccountToken: false,
+      enableServiceLinks: false,
       restartPolicy: 'Always',
       securityContext: {
         runAsNonRoot: true,
@@ -232,24 +245,100 @@ export function toolboxObjects(o: {
             readOnlyRootFilesystem: true,
             capabilities: { drop: ['ALL'] },
           },
-          volumeMounts: [
-            { name: 'settings', mountPath: '/opt/vks-terminal', readOnly: true },
-            { name: 'state', mountPath: '/var/lib/vks-terminal' },
-            { name: 'home', mountPath: '/home/toolbox' },
-            { name: 'tmp', mountPath: '/tmp' },
-          ],
+          volumeMounts: toolboxVolumes(name).map((v) => ({
+            name: v.name,
+            mountPath: v.mountPath,
+            ...(v.configMap ? { readOnly: true } : {}),
+          })),
         },
       ],
-      volumes: [
-        { name: 'settings', configMap: { name, defaultMode: 0o444 } },
-        // The session token and the cluster certificate: in memory, never on the pod's disk.
-        { name: 'state', emptyDir: { medium: 'Memory', sizeLimit: '16Mi' } },
-        writable('home'),
-        writable('tmp'),
-      ],
+      volumes: toolboxVolumes(name).map((v) =>
+        v.configMap
+          ? { name: v.name, configMap: { name: v.configMap, defaultMode: 0o444 } }
+          : writable(v.name, v.memory),
+      ),
     },
   };
   return { configMap, pod, image };
+}
+
+/** The volumes of a toolbox pod named NAME, and where its container mounts them. */
+function toolboxVolumes(
+  name: string,
+): { name: string; mountPath: string; configMap?: string; memory?: boolean }[] {
+  return [
+    { name: 'settings', mountPath: '/opt/vks-terminal', configMap: name },
+    { name: 'state', mountPath: '/var/lib/vks-terminal', memory: true },
+    { name: 'home', mountPath: '/home/toolbox' },
+    { name: 'tmp', mountPath: '/tmp' },
+  ];
+}
+
+/**
+ * Why POD is not a toolbox this plugin would give USER's session token to, or '' if it is: it must
+ * belong to USER and be the pod toolboxObjects makes, running IMAGE. The annotation alone proves
+ * nothing, since whoever creates a pod sets it; so the pod must also run the plugin's own image
+ * (by digest, in a release), with the image's own command, no service account token, and no
+ * other containers, environment, hooks or volumes that could read what the page passes in.
+ */
+export function toolboxMismatch(pod: PodObject, user: string, image: string): string {
+  if (toolboxUser(pod) !== user) {
+    return `it belongs to ${toolboxUser(pod) || 'nobody in particular'}`;
+  }
+  const spec = pod.spec ?? {};
+  const containers = spec.containers ?? [];
+  if (containers.length !== 1 || containers[0].name !== 'toolbox') {
+    return 'it does not have exactly one container, toolbox';
+  }
+  if (spec.initContainers?.length || spec.ephemeralContainers?.length) {
+    return 'it has other containers';
+  }
+  const c = containers[0] as Record<string, unknown> & { image?: string };
+  if (c.image !== image) {
+    return `it runs image ${c.image || 'none'}, not ${image}`;
+  }
+  // The digest the node actually ran, where it reports one.
+  const at = image.indexOf('@sha256:');
+  const ran = /@(sha256:[0-9a-f]{64})/.exec(pod.status?.containerStatuses?.[0]?.imageID ?? '')?.[1];
+  if (at >= 0 && ran && ran !== image.slice(at + 1)) {
+    return `it ran image ${ran}, not ${image.slice(at + 1)}`;
+  }
+  for (const field of ['command', 'args', 'env', 'envFrom', 'lifecycle']) {
+    const v = c[field];
+    if (v !== undefined && !(Array.isArray(v) && v.length === 0)) {
+      return `its container sets ${field}`;
+    }
+  }
+  if (spec.automountServiceAccountToken !== false) {
+    return 'it is given a service account token';
+  }
+  const expected = toolboxVolumes(pod.metadata.name);
+  const volumes = spec.volumes ?? [];
+  const mounts = (c['volumeMounts'] ?? []) as { name?: string; mountPath?: string }[];
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+  if (
+    !same(volumes.map((v) => v.name ?? '').sort(), expected.map((v) => v.name).sort()) ||
+    !same(
+      mounts.map((m) => `${m.name}:${m.mountPath}`).sort(),
+      expected.map((v) => `${v.name}:${v.mountPath}`).sort(),
+    )
+  ) {
+    return 'it has other volumes than a toolbox has';
+  }
+  for (const v of volumes) {
+    const want = expected.find((e) => e.name === v.name);
+    const keys = Object.keys(v).filter((k) => k !== 'name');
+    const ok = want?.configMap
+      ? keys.length === 1 && v.configMap?.name === want.configMap
+      : keys.length === 1 &&
+        v.emptyDir !== undefined &&
+        // The session token goes only into memory (an earlier version kept it on disk).
+        (!want?.memory || (v.emptyDir as { medium?: string }).medium === 'Memory');
+    if (!ok) {
+      return `its volume ${v.name} is not what a toolbox has`;
+    }
+  }
+  return '';
 }
 
 /** A short state of a pod for the progress display, e.g. "Pending: ContainerCreating". */

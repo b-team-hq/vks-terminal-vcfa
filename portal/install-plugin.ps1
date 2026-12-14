@@ -515,59 +515,62 @@ if (-not $run.bearer) {
   $form = ''
   if ($r.Status -ne 200) { Stop-Install "VCF Automation did not accept the provider API token ($(Get-ReplyError $r))" }
   try { $run.bearer = [string](ConvertFrom-Json $r.Text).access_token } catch { $run.bearer = '' }
+  # Ended when this script ends. An access token from VCFA_ACCESS_TOKEN is the caller's: left as it is.
+  $run.ownSession = Test-TokenOk $run.bearer
 }
 if (-not (Test-TokenOk $run.bearer)) { Stop-Install 'no access token, or an unexpected one' }
 
-# --- What changes, asked before anything does -----------------------------------------------------
-$list = ConvertFrom-Json (Invoke-Api GET /cloudapi/extensions/ui).Text
-$installed = @()
-foreach ($p in $list) { if ([string]$p.pluginName -ceq $pluginName -and [string]$p.vendor -ceq $vendor) { $installed += $p } }
-$ids = @($installed | ForEach-Object { [string]$_.id })
-$old = ($installed | ForEach-Object { [string]$_.version }) -join ', '
-foreach ($i in $ids) { if ($i -notmatch '^[A-Za-z0-9:._-]+$') { Stop-Install "unexpected plugin ID $i" } }
-if ($mode -eq 'remove') {
-  if ($ids.Count -eq 0) { Write-Step "$pluginName is not installed"; return }
-  if (-not (Confirm-Change "Remove $pluginName $old from VCF Automation, for every organization?")) { Stop-Install 'Changed nothing.' }
-} else {
-  $refs = @()
-  foreach ($o in $orgs) {
-    $values = @((ConvertFrom-Json (Invoke-Api GET "/cloudapi/1.0.0/orgs?filter=$([Uri]::EscapeDataString("name==$o"))").Text).values)
-    $oid = ''
-    if ($values.Count -gt 0 -and $values[0]) { $oid = [string]$values[0].id }
-    if (-not $oid) { Stop-Install "VCF Automation has no organization $o. Changed nothing." }
-    $refs += [ordered]@{ name = $o; id = $oid }
-  }
-  $new = [string]$manifest.version
-  if ($everyOrg) { $who = 'every organization' } else { $who = "$($orgs -join ' ') only" }
-  # This environment's settings go into the plugin before anything changes.
-  $config = [ordered]@{}
-  if ($podUrl) { $config.vcfaUrl = $podUrl }
-  if ($caCerts) { $config.ca = ($caCerts | ForEach-Object { ConvertTo-Pem $_ }) -join '' }
-  if ($registryHost) { $config.registry = $registryHost }
-  $buffer = New-Object IO.MemoryStream
-  $buffer.Write($zip, 0, $zip.Length)
-  $buffer.Position = 0
-  $z = New-Object IO.Compression.ZipArchive ($buffer, [IO.Compression.ZipArchiveMode]::Update, $true)
-  try {
-    $e = $z.GetEntry('assets/config.json')
-    if ($e) { $e.Delete() }
-    $w = New-Object IO.StreamWriter (($z.CreateEntry('assets/config.json')).Open(), (New-Object Text.UTF8Encoding $false))
-    try { $w.Write((ConvertTo-JsonText $config)) } finally { $w.Dispose() }
-  } finally { $z.Dispose() }
-  $prepared = $buffer.ToArray()
-  if ($null -eq (Read-ZipEntry $prepared 'manifest.json')) { Stop-Install 'could not add the settings to the plugin zip' }
-  $scope = @($manifest.scope)
-  $registration = ConvertTo-JsonText ([ordered]@{
-      pluginName = $pluginName; vendor = $vendor; description = $manifest.description; version = $new
-      license = $manifest.license; link = $(if ($manifest.link) { [string]$manifest.link } else { '' })
-      tenant_scoped = ($scope -ccontains 'tenant'); provider_scoped = ($scope -ccontains 'service-provider'); enabled = $true
-    })
-  if ($ids.Count -gt 0) { $q = "Replace $pluginName $old in VCF Automation with $new, published to ${who}?" }
-  else { $q = "Install $pluginName $new in VCF Automation, published to ${who}?" }
-  if (-not (Confirm-Change $q)) { Stop-Install 'Changed nothing.' }
-}
-
+# Everything after the login ends the session it made, however it ends.
 try {
+  # --- What changes, asked before anything does -----------------------------------------------------
+  $list = ConvertFrom-Json (Invoke-Api GET /cloudapi/extensions/ui).Text
+  $installed = @()
+  foreach ($p in $list) { if ([string]$p.pluginName -ceq $pluginName -and [string]$p.vendor -ceq $vendor) { $installed += $p } }
+  $ids = @($installed | ForEach-Object { [string]$_.id })
+  $old = ($installed | ForEach-Object { [string]$_.version }) -join ', '
+  foreach ($i in $ids) { if ($i -notmatch '^[A-Za-z0-9:._-]+$') { Stop-Install "unexpected plugin ID $i" } }
+  if ($mode -eq 'remove') {
+    if ($ids.Count -eq 0) { Write-Step "$pluginName is not installed"; return }
+    if (-not (Confirm-Change "Remove $pluginName $old from VCF Automation, for every organization?")) { Stop-Install 'Changed nothing.' }
+  } else {
+    $refs = @()
+    foreach ($o in $orgs) {
+      $values = @((ConvertFrom-Json (Invoke-Api GET "/cloudapi/1.0.0/orgs?filter=$([Uri]::EscapeDataString("name==$o"))").Text).values)
+      $oid = ''
+      if ($values.Count -gt 0 -and $values[0]) { $oid = [string]$values[0].id }
+      if (-not $oid) { Stop-Install "VCF Automation has no organization $o. Changed nothing." }
+      $refs += [ordered]@{ name = $o; id = $oid }
+    }
+    $new = [string]$manifest.version
+    if ($everyOrg) { $who = 'every organization' } else { $who = "$($orgs -join ' ') only" }
+    # This environment's settings go into the plugin before anything changes.
+    $config = [ordered]@{}
+    if ($podUrl) { $config.vcfaUrl = $podUrl }
+    if ($caCerts) { $config.ca = ($caCerts | ForEach-Object { ConvertTo-Pem $_ }) -join '' }
+    if ($registryHost) { $config.registry = $registryHost }
+    $buffer = New-Object IO.MemoryStream
+    $buffer.Write($zip, 0, $zip.Length)
+    $buffer.Position = 0
+    $z = New-Object IO.Compression.ZipArchive ($buffer, [IO.Compression.ZipArchiveMode]::Update, $true)
+    try {
+      $e = $z.GetEntry('assets/config.json')
+      if ($e) { $e.Delete() }
+      $w = New-Object IO.StreamWriter (($z.CreateEntry('assets/config.json')).Open(), (New-Object Text.UTF8Encoding $false))
+      try { $w.Write((ConvertTo-JsonText $config)) } finally { $w.Dispose() }
+    } finally { $z.Dispose() }
+    $prepared = $buffer.ToArray()
+    if ($null -eq (Read-ZipEntry $prepared 'manifest.json')) { Stop-Install 'could not add the settings to the plugin zip' }
+    $scope = @($manifest.scope)
+    $registration = ConvertTo-JsonText ([ordered]@{
+        pluginName = $pluginName; vendor = $vendor; description = $manifest.description; version = $new
+        license = $manifest.license; link = $(if ($manifest.link) { [string]$manifest.link } else { '' })
+        tenant_scoped = ($scope -ccontains 'tenant'); provider_scoped = ($scope -ccontains 'service-provider'); enabled = $true
+      })
+    if ($ids.Count -gt 0) { $q = "Replace $pluginName $old in VCF Automation with $new, published to ${who}?" }
+    else { $q = "Install $pluginName $new in VCF Automation, published to ${who}?" }
+    if (-not (Confirm-Change $q)) { Stop-Install 'Changed nothing.' }
+  }
+
   # --- Remove the installed plugin ----------------------------------------------------------------
   foreach ($i in $ids) {
     Write-Step "Removing $pluginName $old ($i)"
@@ -606,6 +609,13 @@ try {
   $m = $_.Exception.Message
   if ($m -notmatch "^${Me}: ") { $m = "${Me}: $m" }
   throw "$m`n${Me}: $($run.unfinished): run this again"
+} finally {
+  # End the session the provider API token was exchanged for.
+  if ($run.ownSession) {
+    # Best effort, as install-addon.ps1 ends its vCenter session: a failed call is a reply, not an error.
+    [void](Invoke-Https DELETE "$url/cloudapi/1.0.0/sessions/current" $vcfaTrust @{ Authorization = "Bearer $($run.bearer)"; Accept = 'application/json;version=9.1.0' } -Timeout 30)
+    $run.bearer = ''
+  }
 }
 } @args
 } catch {
