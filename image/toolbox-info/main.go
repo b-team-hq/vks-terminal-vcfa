@@ -92,7 +92,7 @@ func writeBrief(w io.Writer, e env, settings map[string]string) error {
 		first = "VKS toolbox, Kubernetes " + k8s
 	}
 	if e.asYou(settings) {
-		second = fmt.Sprintf("kubectl, helm and k9s work on %s as you. Tools and details: toolbox-info",
+		second = fmt.Sprintf("kubectl, helm and k9s act as you on %s while VKS Terminal is connected. Session: vks-terminal-auth status. Tools: toolbox-info",
 			settings["CLUSTER"])
 	} else {
 		second = "Tools and details: toolbox-info"

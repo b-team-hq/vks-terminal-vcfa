@@ -189,7 +189,7 @@ func TestNoPod(t *testing.T) {
 func TestBrief(t *testing.T) {
 	e := pod(t)
 	want := "VKS toolbox for my-cluster (vSphere Namespace my-namespace), Kubernetes 1.36\n" +
-		"kubectl, helm and k9s work on my-cluster as you. Tools and details: toolbox-info\n"
+		"kubectl, helm and k9s act as you on my-cluster while VKS Terminal is connected. Session: vks-terminal-auth status. Tools: toolbox-info\n"
 	if got := runOK(t, e, "--brief"); got != want {
 		t.Errorf("toolbox-info --brief:\n%s\nwant:\n%s", got, want)
 	}
