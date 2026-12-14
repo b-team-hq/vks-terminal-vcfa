@@ -158,7 +158,11 @@ else the last; without `$KUBECONFIG`, `~/.kube/config`. The image sets
    and VCF Automation groups, valid for about ten minutes.
 
 The certificate is cached in `/var/lib/vks-terminal/cluster-credential.json` (mode 600) while more
-than a minute of it is left. `vks-terminal-auth status` says how long the session and the
+than a minute of it is left, with a SHA-256 digest of the session token it was made from: it is
+used only while that token is the saved one, so `forget` (or a new session) ends it at once.
+`forget` and saving a certificate take turns on a lock file in the same folder, so a certificate
+request that was under way when the page signed the toolbox out cannot leave one behind; it fails
+instead. `vks-terminal-auth status` says how long the session and the
 certificate are valid, printing neither.
 
 ## What the page and the image expect of each other
