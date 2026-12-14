@@ -16,7 +16,7 @@ command:
     exit-status: 0
     stdout:
       - "VKS toolbox for my-cluster (vSphere Namespace my-namespace), Kubernetes {{.Env.KUBERNETES}}"
-      - "kubectl, helm and k9s work on my-cluster as you. Tools and details: toolbox-info"
+      - "kubectl, helm and k9s act as you on my-cluster while VKS Terminal is connected. Session: vks-terminal-auth status. Tools: toolbox-info"
   # toolbox-info: the document docs/toolbox.md describes, with nothing missing (no null).
   toolbox-info describes the toolbox, its cluster and kubectl's contexts:
     exec: >-
