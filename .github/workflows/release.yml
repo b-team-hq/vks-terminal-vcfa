@@ -299,10 +299,12 @@ jobs:
       - name: Add the add-on to the catalog
         working-directory: addon
         run: |
-          # A re-run of this release after the add-on went in (the GitHub release failed) leaves the
-          # catalog as it is: a version in it never changes.
+          # A re-run of this release after the add-on went in leaves tag <version> as it is: a version
+          # in the catalog never changes. If the earlier run stopped before it pushed tag stable,
+          # make promote pushes that catalog as stable now (and does nothing if stable has it).
           if imgpkg tag resolve -i "$PULL/vks-terminal/catalog:$VERSION" >/dev/null 2>&1; then
             echo "::warning::the catalog has $VERSION already, from an earlier run of this release: left as it is"
+            make promote DOMAIN="$DOMAIN" PULL="$PULL"
           else
             # FIRST=yes only for the first release; the Makefile refuses it if the catalog exists.
             make release DOMAIN="$DOMAIN" PULL="$PULL" FIRST="$FIRST"

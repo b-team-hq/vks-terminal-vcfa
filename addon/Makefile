@@ -2,6 +2,8 @@
 #
 #   make release     DOMAIN=example.com PULL=registry.example.com [PUSH=127.0.0.1:5000] [FIRST=yes]
 #   make render      the same, without the registry: renders this version only
+#   make promote     DOMAIN=example.com PULL=registry.example.com [PUSH=...]
+#                    finishes a release that pushed tag <version> but not stable
 #   make supervisor  DOMAIN=example.com PULL=registry.example.com
 #                    (addonrepository.yaml, supervisor-service.yaml)
 #
@@ -29,7 +31,7 @@ CLUSTER_AS_DATA = $(foreach f,$(notdir $(wildcard cluster/*.yaml)),\
 SERVICE_AS_DATA = $(foreach f,$(notdir $(wildcard supervisor-service/*.yaml)),\
   --file-mark '$(f):type=data' --file-mark '$(f):path=supervisor-service/$(f)')
 
-.PHONY: release render catalog new-catalog add push supervisor clean
+.PHONY: release render catalog new-catalog add push promote supervisor clean
 # A target's steps run one after another, in the order it lists them.
 .NOTPARALLEL:
 
@@ -70,6 +72,23 @@ push:
 	$(if $(wildcard $(ENTRY)),,$(error $(REF) $(VERSION) is not in dist/catalog: use make release))
 	$(YTT_BUILD) -f build/pkgrepo-build.yaml > dist/catalog/pkgrepo-build.yml
 	$(KCTRL) package repository release -y --chdir dist/catalog -v $(VERSION) -t $(VERSION)
+	$(KCTRL) package repository release -y --chdir dist/catalog -v $(VERSION) -t stable
+
+# Finishes a release that pushed the catalog as tag <version> but not as tag stable (push stopped
+# between the two): pushes that catalog, as it is, as tag stable. It does nothing if stable has this
+# version already, and refuses if stable has a package file that the version's catalog lacks or
+# differs in (a newer release went out meanwhile), so it never takes a package out of stable.
+promote:
+	rm -rf dist/catalog dist/stable
+	$(IMGPKG) pull -b $(CATALOG):$(VERSION) -o dist/catalog
+	$(IMGPKG) pull -b $(CATALOG):stable -o dist/stable
+	@if [ -f dist/stable/packages/$(REF)/$(VERSION).yml ]; then \
+	  echo "$(CATALOG):stable has $(REF) $(VERSION) already: nothing to promote"; exit 0; fi; \
+	cd dist/stable && for f in $$(find packages -type f); do \
+	  cmp -s "$$f" "../catalog/$$f" || { echo "$(CATALOG):stable has $$f, which $(CATALOG):$(VERSION) lacks or has otherwise: not promoted" >&2; exit 1; }; \
+	done; cd ../.. && \
+	rm -rf dist/catalog/.imgpkg && \
+	$(YTT_BUILD) -f build/pkgrepo-build.yaml > dist/catalog/pkgrepo-build.yml && \
 	$(KCTRL) package repository release -y --chdir dist/catalog -v $(VERSION) -t stable
 
 # The two ways onto a Supervisor; a Supervisor has one or the other (install-addon checks):

@@ -97,8 +97,11 @@ make release DOMAIN=example.com PULL=registry.example.com [PUSH=127.0.0.1:5000] 
 Each release adds its version to the catalog, `vks-terminal/catalog`, and moves its `stable` tag;
 VKS lists the new version within about ten minutes. The catalog only grows: a released version is
 never rendered again, and a release that cannot pull `stable` stops. If `stable` is lost, the
-newest `<version>` tag holds the same catalog. `make render` renders this version without a
-registry.
+newest `<version>` tag holds the same catalog. A release pushes tag `<version>` first, then
+`stable`; if it stopped between the two, `make promote` (same variables) pushes that version's
+catalog as `stable`. It does nothing if `stable` has the version already, and refuses if `stable`
+holds a package the version's catalog lacks, such as a newer release. The release workflow runs it
+when it is re-run. `make render` renders this version without a registry.
 
 ## Files
 
