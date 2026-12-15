@@ -27,15 +27,20 @@ On a machine that reaches ghcr.io:
 
 ```bash
 imgpkg copy -b ghcr.io/b-team-hq/vks-terminal/release:VERSION --to-tar vks-terminal-VERSION.tar
+sha256sum vks-terminal-VERSION.tar > vks-terminal-VERSION.tar.sha256
 ```
 
-Check the tarball's digest against the release notes if you move it by hand.
+imgpkg writes the tarball on your machine, so no release publishes a checksum for it: the file above
+is yours, to check the copy once you have moved both files (`shasum -a 256` on macOS, for both
+commands). What the tarball holds is checked by digest as imgpkg copies it. The release's
+`SHA256SUMS` is for the files of the GitHub release, which step 3 unpacks.
 
 ## 2. Copy it to your registry
 
 On a machine that reaches your registry (`docker login REGISTRY` first; imgpkg reads its login):
 
 ```bash
+sha256sum -c vks-terminal-VERSION.tar.sha256
 imgpkg copy --tar vks-terminal-VERSION.tar --to-repo REGISTRY/vks-terminal/vks-terminal
 ```
 
