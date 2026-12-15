@@ -66,16 +66,18 @@ command:
     exit-status: 0
   # vks-terminal-shell, on terminals that dtach -n makes, as the exec API would: a connection
   # starts the user's shell, a second one ends the first one's client and gets the shell at its own
-  # size, and the shell's exit removes its socket. (Its own tests cover the redraw.)
+  # size, and the shell's exit removes its socket. (Its own tests cover the redraw.) The sizes are
+  # polled: the second client attaches a moment after the first one ends, so a single look can
+  # still see the old size.
   vks-terminal-shell starts the user's shell and returns to it:
     exec: >-
       bash -c 'set -e; cd "$(mktemp -d)"; s=/tmp/vks-terminal/goss.user;
       wait_for() { for i in $(seq 100); do eval "$1" && return; sleep 0.1; done; echo "never: $1"; exit 1; };
-      size() { rm -f size; printf "stty size > $PWD/size\r" | dtach -p "$s"; wait_for "[ -s size ]"; cat size; };
+      size_is() { rm -f size; printf "stty size > $PWD/size\r" | dtach -p "$s"; wait_for "[ -s size ]"; [ "$(cat size)" = "$1" ]; };
       dtach -n a -E vks-terminal-shell goss.user 30 100; wait_for "[ -S $s ]";
-      [ "$(stat -c %a /tmp/vks-terminal)" = 700 ]; [ "$(size)" = "30 100" ];
+      [ "$(stat -c %a /tmp/vks-terminal)" = 700 ]; wait_for "size_is \"30 100\"";
       dtach -n b -E vks-terminal-shell goss.user 40 120; wait_for "[ ! -S a ]";
-      [ -S b ]; [ "$(size)" = "40 120" ];
+      [ -S b ]; wait_for "size_is \"40 120\"";
       printf "exit\r" | dtach -p "$s"; wait_for "[ ! -S $s ] && [ ! -S b ]"; echo ok'
     exit-status: 0
     stdout:
