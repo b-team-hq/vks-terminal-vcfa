@@ -14,6 +14,8 @@ import (
 type Env struct {
 	settingsFile string    // KEY='value' lines written by the page
 	state        state.Dir // the portal token and the cached cluster credential
+	attachment   string    // the page's terminal connection, for token and release
+	shell        string    // the socket of the page's shell, for release
 	kubeconfig   string    // written by setup
 	self         string    // this executable, for the kubeconfig's credential plugin
 	version      string
@@ -27,6 +29,8 @@ func DefaultEnv(version string) *Env {
 	e := &Env{
 		settingsFile: getenv("VKS_TERMINAL_ENV", "/opt/vks-terminal/vks-terminal.env"),
 		state:        state.Dir(getenv("VKS_TERMINAL_STATE", "/var/lib/vks-terminal")),
+		attachment:   os.Getenv("VKS_TERMINAL_ATTACHMENT"),
+		shell:        os.Getenv("VKS_TERMINAL_SHELL"),
 		kubeconfig:   kubeconfigPath(os.Getenv("KUBECONFIG")),
 		version:      version,
 		now:          time.Now,
