@@ -25,6 +25,12 @@ user, k9s, and kubectl get nodes](docs/images/vks-terminal.gif)
   and execs into a pod and a ConfigMap there. A user without those rights sees the cluster but
   cannot open it ([the toolbox pod](docs/architecture.md#the-toolbox-pod)). Check what your
   users' roles allow before you publish the plugin; do not widen them just for this.
+- **Each toolbox is a pod per user per cluster, sized 2 CPUs and 2 GiB.** It runs in the cluster's
+  vSphere Namespace, so it counts against that namespace's limits while it runs. It ends by itself
+  after 8 hours unused (nobody connected and nothing running in it), or 24 hours after anyone was
+  last connected if something still runs; set `toolbox.idleHours` and `toolbox.busyHours` in the
+  add-on to change that ([values](addon/README.md#values)). Its files go with it. Users can stretch
+  it in their own namespace (they can make pods there anyway), so this is housekeeping, not a quota.
 
 ## Quickstart
 
@@ -106,7 +112,9 @@ without ghcr.io, from a copy of a release on a private registry, see [docs/air-g
 kubectl's current context, `portal:<cluster>`, is the cluster; `portal:<vSphere Namespace>` is its
 vSphere Namespace. Both work while the terminal is connected and in use: leaving the page, ending
 the shell (`exit`), or 30 minutes without typing removes your session from the pod; the pod and
-your files stay. **Remove toolbox** ends it all: it deletes your pod, with its files, its shell and
+your files stay, until the pod ends by itself after 8 unused hours (by default; a job still
+running keeps it up to 24 hours after you were last connected), and its files with it: opening
+the terminal then makes a new one. **Remove toolbox** ends it all now: it deletes your pod, with its files, its shell and
 the session in it, in every tab. If the page cannot reach the pod to remove the session, it says
 so, and the session lasts in the pod until it expires (an hour at most) or you remove the toolbox
 ([how sign-out works](docs/architecture.md#the-session-token)).

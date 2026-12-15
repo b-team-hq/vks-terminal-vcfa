@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2317,SC2016 # functions are called through check; the inner script expands in its own shell
+# idle: tests how toolbox-start ends an unused pod (its idle settings, toolbox-idle.env), outside the
+# image. Each case runs toolbox-start as PID 1 of its own PID namespace, as in a pod, with hours of a
+# few seconds, and connects to it with nsenter, whose processes have parent 0 there, like kubectl
+# exec's. It needs unshare, nsenter and dtach (CI installs dtach), and runs as root or with user
+# namespaces.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+start=$here/../overlay/usr/local/sbin/toolbox-start
+for tool in unshare nsenter dtach; do
+  command -v "$tool" >/dev/null || { echo "idle: needs $tool" >&2; exit 2; }
+done
+userns=()
+[ "$(id -u)" = 0 ] || userns=(--user --map-root-user)
+
+tmp=$(mktemp -d)
+pid='' failed=0
+cleanup() {
+  [ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+# begin IDLE_FILE_CONTENT: starts toolbox-start as PID 1 of a new PID namespace, with that idle file
+# (none if '-'), an hour of 2 seconds and a look every half second; waits until it is ready.
+begin() {
+  rm -rf "$tmp/case" && mkdir -p "$tmp/case/settings" "$tmp/case/home"
+  if [ "$1" != - ]; then printf '%s' "$1" > "$tmp/case/settings/toolbox-idle.env"; fi
+  # The state directory is /var/lib/vks-terminal, as in the image: a tmpfs over /var/lib here.
+  unshare "${userns[@]}" --pid --fork --mount --mount-proc --kill-child -- bash -c '
+    mount -t tmpfs tmpfs /var/lib && mkdir /var/lib/vks-terminal &&
+      HOME=$1 VKS_TERMINAL_ENV=$2/vks-terminal.env VKS_TERMINAL_IDLE_HOUR=2 VKS_TERMINAL_IDLE_POLL=0.5 \
+      exec "$3"' idle "$tmp/case/home" "$tmp/case/settings" "$start" \
+    > "$tmp/case/log" 2>&1 &
+  pid=$!
+  for _ in $(seq 50); do
+    grep -q '^vks-terminal: ready$' "$tmp/case/log" && break
+    sleep 0.1
+  done
+  inner=$(pgrep -P "$pid" | head -1)
+  [ -n "$inner" ] || { echo "-- toolbox-start did not start"; cat "$tmp/case/log"; exit 1; }
+}
+
+# inside COMMAND...: runs COMMAND in the namespace, in the background, as a connection (parent 0).
+inside() {
+  nsenter "${userns[@]/--map-root-user/--preserve-credentials}" -t "$inner" --pid --mount -- "$@" \
+    >/dev/null 2>&1 &
+}
+
+# ends_within SECONDS: whether toolbox-start exits 0 within SECONDS.
+ends_within() {
+  local end=$((SECONDS + $1))
+  while [ "$SECONDS" -lt "$end" ]; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      wait "$pid"
+      local status=$?
+      pid=''
+      return "$status"
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
+# runs_for SECONDS: whether toolbox-start is still running after SECONDS.
+runs_for() { sleep "$1"; kill -0 "$pid" 2>/dev/null; }
+
+check() {
+  local name=$1
+  shift
+  if "$@"; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name"
+    sed 's/^/     /' "$tmp/case/log"
+    failed=1
+  fi
+  [ -z "$pid" ] || { kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true; pid=''; }
+}
+
+logged() { grep -qF -- "$1" "$tmp/case/log"; }
+
+case_unused() {
+  begin "IDLE_HOURS='1'"$'\n'"BUSY_HOURS='0'"$'\n'
+  ends_within 5 && logged 'vks-terminal: ended after 1 idle hours'
+}
+check 'an unused pod ends after IDLE_HOURS, with exit 0' case_unused
+
+case_idle_shell() {
+  begin "IDLE_HOURS='1'"$'\n'"BUSY_HOURS='5'"$'\n'
+  inside dtach -n "$tmp/case/shell" bash --norc
+  runs_for 1 && ends_within 4 && logged 'ended after 1 idle hours' &&
+    ! pgrep -f "dtach -n $tmp/case/shell" >/dev/null
+}
+check 'a shell at its prompt is unused, and is hung up at the end' case_idle_shell
+
+case_connected() {
+  begin "IDLE_HOURS='1'"$'\n'"BUSY_HOURS='2'"$'\n'
+  inside sleep 7
+  # Connected past both limits (2 s and 4 s), then ends IDLE_HOURS after the connection does.
+  runs_for 6 && ends_within 5 && logged 'ended after 1 idle hours'
+}
+check 'a connection (parent 0) keeps the pod, past both limits' case_connected
+
+case_job() {
+  begin "IDLE_HOURS='1'"$'\n'"BUSY_HOURS='3'"$'\n'
+  inside dtach -n "$tmp/case/shell" bash -c 'sleep 60; true'
+  # Busy past IDLE_HOURS (2 s), ended BUSY_HOURS (6 s) after start, the last connection.
+  runs_for 4 && ends_within 5 && logged 'ended 3 hours after anyone was last connected'
+}
+check 'a job under a detached shell keeps the pod until BUSY_HOURS' case_job
+
+case_orphan() {
+  begin "IDLE_HOURS='1'"$'\n'"BUSY_HOURS='0'"$'\n'
+  inside sh -c 'sleep 6 >/dev/null 2>&1 &'
+  runs_for 4 && ends_within 6
+}
+check 'a job handed to PID 1 (nohup, &) keeps the pod' case_orphan
+
+case_busy_never() {
+  begin "IDLE_HOURS='1'"$'\n'"BUSY_HOURS='0'"$'\n'
+  inside dtach -n "$tmp/case/shell" bash -c 'sleep 60; true'
+  runs_for 6
+}
+check 'BUSY_HOURS 0 never ends a pod at work' case_busy_never
+
+case_bad() {
+  begin "IDLE_HOURS='1; rm -rf ~'"$'\n'
+  runs_for 4 && logged 'is not two whole numbers of hours'
+}
+check 'a bad idle file turns the end off and says so' case_bad
+
+case_unknown_key() {
+  begin "IDLE_HOURS='1'"$'\n'"OTHER='1'"$'\n'
+  runs_for 4 && logged 'is not two whole numbers of hours'
+}
+check 'an unknown line in the idle file turns the end off' case_unknown_key
+
+case_none() {
+  begin -
+  runs_for 4 && ! logged 'ended'
+}
+check 'without an idle file (vCenter pods) the pod never ends by itself' case_none
+
+case_zero() {
+  begin "IDLE_HOURS='0'"$'\n'"BUSY_HOURS='0'"$'\n'
+  runs_for 4
+}
+check 'both 0: the pod never ends by itself' case_zero
+
+exit "$failed"

@@ -173,6 +173,11 @@ jobs:
           persist-credentials: false
       - name: Check the CLIs' licence files against their projects
         run: image/licenses/update --check
+      - name: Test how toolbox-start ends an unused toolbox
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q dtach
+          shellcheck image/overlay/usr/local/sbin/toolbox-start image/tests/idle
+          sudo image/tests/idle
       # JOBS: the stages that do not need each other build side by side, on the runner's four CPUs.
       - name: Build vks-terminal-auth, then the images with it
         run: make -C image JOBS=4

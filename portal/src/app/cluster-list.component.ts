@@ -4,6 +4,7 @@ import type { PluginSettings } from './plugin-settings';
 import {
   TOOLBOX_SELECTOR,
   podState,
+  toolboxEndedUnused,
   toolboxImage,
   toolboxOutdated,
   usersToolboxes,
@@ -217,6 +218,11 @@ export class ClusterListComponent implements OnInit {
     if (typeof toolbox === 'string') {
       row.toolbox = 'unknown';
       row.toolboxTitle = toolbox;
+    } else if (toolbox && toolboxEndedUnused(toolbox)) {
+      row.toolbox = 'Ended (unused)';
+      row.toolboxTitle =
+        'This toolbox ended by itself after it went unused, and its files went with it. ' +
+        'Open terminal makes a new one.';
     } else if (toolbox) {
       row.toolbox = podState(toolbox);
     }
@@ -242,7 +248,13 @@ export class ClusterListComponent implements OnInit {
         : "Toolbox image unknown: the plugin's settings could not be read."
       : '';
     row.addonCell = addonCell(cluster.name, row, clusterAddon, image);
-    if (toolbox && typeof toolbox !== 'string' && row.addon && settings) {
+    if (
+      toolbox &&
+      typeof toolbox !== 'string' &&
+      !toolboxEndedUnused(toolbox) &&
+      row.addon &&
+      settings
+    ) {
       const why = toolboxOutdated(toolbox, row.addon, cluster, settings.registry);
       if (why) {
         row.toolbox += ' (out of date)';
