@@ -1,0 +1,10 @@
+# From ahmetb/kubectx v0.11.0 (completion/kubens.bash), under the Apache License 2.0: /usr/share/doc/kubens/.
+# kubectx and kubens print no completion of their own, so the image carries their project's.
+_kube_namespaces()
+{
+  local curr_arg;
+  curr_arg=${COMP_WORDS[COMP_CWORD]}
+  COMPREPLY=( $(compgen -W "- $(kubectl get namespaces -o=jsonpath='{range .items[*].metadata.name}{@}{"\n"}{end}')" -- $curr_arg ) );
+}
+
+complete -F _kube_namespaces kubens kns

@@ -26,6 +26,8 @@ packages:
   - name: cert-manager/cmctl@v2.6.2  # add-on cert-manager 1.19.6, 1.20.3; cmctl has its own releases
   - name: helm/helm@v4.3.3
   - name: derailed/k9s@v0.60.0
+  - name: ahmetb/kubectx@v0.11.0
+  - name: ahmetb/kubectx/kubens@v0.11.0
   - name: argoproj/argo-cd@v3.6.6
   - name: carvel-dev/imgpkg@v0.49.2
   - name: carvel-dev/kapp-controller/kctrl@v0.61.2

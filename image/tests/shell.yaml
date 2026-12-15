@@ -49,6 +49,12 @@ command:
     exit-status: 0
     stdout:
       - __start_kubectl
+  Bash completes kubectx and kubens, from their project's scripts:
+    exec: bash -lic '__load_completion kubectx && __load_completion kubens && complete -p kubectx kubens'
+    exit-status: 0
+    stdout:
+      - _kube_contexts
+      - _kube_namespaces
   A login shell has clear:
     exec: bash -lic 'type -t clear'
     exit-status: 0

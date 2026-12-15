@@ -18,6 +18,12 @@ command:
   k9s:
     exec: k9s version --short
     exit-status: 0
+  kubectx:
+    exec: kubectx --version
+    exit-status: 0
+  kubens:
+    exec: kubens --version
+    exit-status: 0
   argocd:
     exec: argocd version --client --short
     exit-status: 0

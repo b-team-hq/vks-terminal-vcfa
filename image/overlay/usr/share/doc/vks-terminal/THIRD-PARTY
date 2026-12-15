@@ -8,6 +8,8 @@ VKS Terminal: toolbox-start, toolbox-info, the login shell's setup, and vks-term
 The CLIs in /usr/local/bin (kubectl, helm, k9s and the others)
   Each CLI's licence and notice files, from its project's source at the version the image carries:
   /usr/share/doc/CLI/. The versions: toolbox-info, or /usr/local/share/vks-terminal/versions/CLI.
+  The bash completions of kubectx and kubens, in /usr/share/bash-completion/completions, are their
+  project's (ahmetb/kubectx), under its licence in /usr/share/doc/kubectx/.
 
 The operating system: Ubuntu 24.04 packages, cut with Chisel
   Each package's copyright and licence terms: /usr/share/doc/PACKAGE/copyright.
