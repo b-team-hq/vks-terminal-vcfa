@@ -5,10 +5,12 @@ import { AuthTokenHolderService, SESSION_ORGANIZATION } from '@vcfa/container-ho
 import 'zone.js';
 import { HomeComponent } from '../src/app/home.component';
 
-const jwt = `x.${btoa(JSON.stringify({ preferred_username: 'sample' }))}.x`;
+const holder = { jwt: `x.${btoa(JSON.stringify({ preferred_username: 'sample' }))}.x` };
+// A test renews the portal session by changing it here.
+(window as unknown as { vksTestSession: typeof holder }).vksTestSession = holder;
 void bootstrapApplication(HomeComponent, {
   providers: [
-    { provide: AuthTokenHolderService, useValue: { jwt } },
+    { provide: AuthTokenHolderService, useValue: holder },
     { provide: SESSION_ORGANIZATION, useValue: 'example' },
   ],
 });
