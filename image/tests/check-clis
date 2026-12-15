@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Checks, without building an image, that the CLI sets in ../clis/ agree with everything that has to
+know about them:
+
+- every CLI has a test in clis.yaml that runs it, and a place in docs/toolbox.md's table of tools,
+  which names no CLI (outside its Ubuntu row) that no set installs;
+- kubectl, antctl and calicoctl follow the version lines docs/toolbox.md gives for each Kubernetes
+  version ("Which versions"): the image tests cannot tell that one talks to another line. They are
+  checked against the guide only: when a Kubernetes version is added, update both.
+
+  check-clis [--catalog FILE]
+
+By hand, with --catalog, it also checks those lines against a VKS catalog: the KubernetesReleases of a
+Supervisor (kubectl get kubernetesreleases -o json). A Kubernetes version whose releases carry
+more than one Antrea or Calico line is an error: someone has to choose.
+
+Which CLI a package installs comes from ../licenses/update, which every package needs a line in.
+Python 3.9 or later, and nothing else.
+"""
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+# The CLIs that follow the Kubernetes version, in the order of the guide's table.
+TIED = ["kubectl", "antctl", "calicoctl"]
+
+
+def line(version):
+    """The version line of v1.36.8: 1.36."""
+    m = re.match(r"v?(\d+\.\d+)(\.|$)", version)
+    return m[1] if m else None
+
+
+def packages(aqua):
+    """The packages an aqua.yaml lists, with their versions: name@VERSION, or a version: field."""
+    found, name, listing = {}, None, False
+    for text in aqua.splitlines():
+        if re.match(r"[^ #]", text):
+            listing = text.startswith("packages:")
+        elif listing and (m := re.match(r"  - name: *([^\s#]+)", text)):
+            name, _, version = m[1].partition("@")
+            if name in found:
+                raise ValueError(f"{name} is listed twice")
+            found[name] = version
+        elif listing and name and (m := re.match(r"    version: *[\"']?([^\s#\"']+)", text)):
+            found[name] = m[1]
+    if not found:
+        raise ValueError("it lists no packages")
+    return found
+
+
+def smoke_tests(goss):
+    """The commands clis.yaml runs, by name."""
+    return dict(re.findall(r"^  ([\w-]+):\n    exec: (.+)$", goss, re.M))
+
+
+def table(section):
+    """The rows of the Markdown tables in a section of the guide, as lists of cells, header rows
+    included and separator rows left out."""
+    rows = [[c.strip() for c in row.strip().strip("|").split("|")] for row in re.findall(r"^ *\|.*\| *$", section, re.M)]
+    return [row for row in rows if not all(re.fullmatch(r":?-+:?", c) for c in row)]
+
+
+def section(text, heading):
+    """The text under a "## heading" of the guide, up to the next one."""
+    if f"\n## {heading}\n" not in text:
+        raise ValueError(f'docs/toolbox.md has no section "{heading}"')
+    return text.split(f"\n## {heading}\n", 1)[1].split("\n## ", 1)[0]
+
+
+def guide(text):
+    """docs/toolbox.md's tools (all, and those not from Ubuntu), its version lines by Kubernetes
+    version, and its problems."""
+    problems, tools, ours = [], set(), set()
+    for name, versions, *_ in table(section(text, "The tools"))[1:]:
+        names = {t.strip() for t in name.split(",")} - {"…", "..."}
+        tools |= names
+        if not versions.startswith("Ubuntu"):
+            ours |= names
+    rows = table(section(text, "Which versions"))
+    header = [c.split(" ")[0] for c in rows[0][1:4]] if rows else []
+    if header != TIED:
+        problems.append(f'docs/toolbox.md, "Which versions": the version table\'s columns are not Image, {", ".join(TIED)}')
+        return tools, ours, {}, problems
+    lines = {}
+    for row in rows[1:]:
+        if len(row) < 4 or not all(re.fullmatch(r"\d+\.\d+", c) for c in row[:4]):
+            problems.append(f'docs/toolbox.md, "Which versions": not a version line: | {" | ".join(row)} |')
+            continue
+        lines[row[0]] = dict(zip(TIED, row[1:4]))
+        if row[1] != row[0]:
+            problems.append(f'docs/toolbox.md, "Which versions": the {row[0]} image has kubectl {row[1]}')
+    return tools, ours, lines, problems
+
+
+def catalog_lines(text):
+    """The Antrea and Calico lines of each Kubernetes version's releases in a catalog."""
+    data = json.loads(text)
+    items = data["items"] if isinstance(data, dict) else data
+    rows = {}
+    for item in items:
+        spec = item.get("spec", item)
+        version = spec.get("version") or item["metadata"]["name"]
+        row = rows.setdefault(line(version), {"antctl": set(), "calicoctl": set()})
+        for package in spec.get("bootstrapPackages") or spec.get("packages") or []:
+            name = package["name"] if isinstance(package, dict) else package
+            for cli, product in (("antctl", "antrea"), ("calicoctl", "calico")):
+                if m := re.match(product + r"\.tanzu\.vmware\.com\.(\d+\.\d+)", name):
+                    row[cli].add(m[1])
+    return rows
+
+
+def check(root, catalog=None):
+    """What does not agree, one line each."""
+    image = root / "image"
+    listed = (image / "licenses/update").read_text().split("projects='", 1)[1].split("'", 1)[0]
+    cli_of = {package: cli for cli, package, _ in map(str.split, listed.strip().splitlines())}
+    tests = smoke_tests((image / "tests/clis.yaml").read_text())
+    tools, ours, lines, problems = guide((root / "docs/toolbox.md").read_text())
+    sets = {p.parent.name: packages(p.read_text()) for p in sorted((image / "clis").glob("*/aqua.yaml"))}
+
+    shipped = {cli_of.get(p) for pins in sets.values() for p in pins}
+    for cli in sorted(ours - shipped):
+        problems.append(f'{cli} is in the table of docs/toolbox.md, "The tools", but in no set in image/clis')
+    for package in sorted({p for pins in sets.values() for p in pins}):
+        cli = cli_of.get(package)
+        if not cli:
+            problems.append(f"{package} has no line in image/licenses/update")
+            continue
+        if tests.get(cli, "").split(" ")[0] != cli:
+            problems.append(f"{cli} has no test in image/tests/clis.yaml")
+        if cli not in tools:
+            problems.append(f'{cli} is not in the table of docs/toolbox.md, "The tools"')
+
+    tied = {name: pins for name, pins in sets.items() if name != "all"}
+    if sorted(lines) != sorted(tied):
+        problems.append(f"docs/toolbox.md has version lines for {sorted(lines)}, image/clis sets for {sorted(tied)}")
+    rows = catalog_lines(catalog) if catalog else {}
+    for kubernetes, pins in tied.items():
+        versions = {cli_of.get(p): v for p, v in pins.items()}
+        for cli in TIED:
+            have = line(versions.get(cli, ""))
+            if cli == "kubectl":
+                if have != kubernetes:
+                    problems.append(f"image/clis/{kubernetes}: kubectl is of {have}")
+                continue
+            want = lines.get(kubernetes, {}).get(cli)
+            if want and have != want:
+                problems.append(f"image/clis/{kubernetes}: {cli} is of {have}, docs/toolbox.md says {want}")
+        if not catalog:
+            continue
+        if kubernetes not in rows:
+            problems.append(f"the catalog has no release of Kubernetes {kubernetes}")
+            continue
+        for cli, offered in rows[kubernetes].items():
+            if len(offered) != 1:
+                what = f"the lines {sorted(offered)}: choose one" if offered else "none"
+                problems.append(f"Kubernetes {kubernetes}: for {cli}, the catalog has {what}")
+            elif offered != {line(versions.get(cli, ""))}:
+                problems.append(f"image/clis/{kubernetes}: {cli} is of {line(versions.get(cli, ''))}, the catalog has {min(offered)}")
+    return problems
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--catalog", type=Path, metavar="FILE")
+    args = parser.parse_args()
+    try:
+        problems = check(ROOT, args.catalog and args.catalog.read_text())
+    except (ValueError, KeyError, IndexError) as e:
+        problems = [f"cannot read the files it compares: {e!r}"]
+    for problem in problems:
+        print(f"check-clis: {problem}", file=sys.stderr)
+    if problems:
+        return 1
+    print("check-clis: the CLI sets, their tests and docs/toolbox.md agree")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
