@@ -43,6 +43,13 @@ const AUTO_RECONNECTS = 3;
  */
 const RESIZE_SETTLE_MS = 500;
 
+/** A name no other tab has: 16 random bytes in hexadecimal. */
+function randomName(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+    b.toString(16).padStart(2, '0'),
+  ).join('');
+}
+
 /** Thrown to end a run that a newer run (or leaving the page) replaced. */
 class Superseded extends Error {}
 
@@ -62,12 +69,10 @@ class Superseded extends Error {}
         <button type="button" class="btn btn-sm btn-outline"
           [disabled]="state() !== 'stopped' && state() !== 'failed'"
           (click)="start('open')">Reconnect</button>
-        <button type="button" class="btn btn-sm btn-outline" [disabled]="state() !== 'connected'"
-          [title]="signOutTitle" (click)="signOut()">Sign out toolbox</button>
         <button type="button" class="btn btn-sm btn-outline" [disabled]="state() === 'preparing'"
           [title]="recreateTitle" (click)="start('recreate')">Recreate toolbox</button>
         <button type="button" class="btn btn-sm btn-danger-outline"
-          [disabled]="state() === 'preparing'" title="Delete your toolbox pod and its ConfigMap"
+          [disabled]="state() === 'preparing'" [title]="removeTitle"
           (click)="remove()">Remove toolbox</button>
       </span>
     </div>
@@ -75,7 +80,13 @@ class Superseded extends Error {}
       <div class="alert alert-sm" [class.alert-danger]="state() === 'failed'"
         [class.alert-info]="state() !== 'failed'" role="alert">
         <div class="alert-items">
-          <div class="alert-item static"><span class="alert-text">{{ status() }}</span></div>
+          <div class="alert-item static"><span class="alert-text">{{ status() }}</span>
+            @if (cleanupFailed()) {
+              <div class="alert-actions">
+                <button type="button" class="btn alert-action" (click)="cleanUp()">Try again</button>
+              </div>
+            }
+          </div>
         </div>
       </div>
     }
@@ -102,9 +113,9 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
   private readonly vcfa = inject(Vcfa);
   readonly state = signal<State>('preparing');
   readonly status = signal('');
-  readonly signOutTitle =
-    'Disconnect and remove your portal session from your toolbox pod; ' +
-    'its shell keeps running, and Reconnect signs it in again';
+  readonly removeTitle =
+    'Delete your toolbox pod and its ConfigMap, with its files, shell and your portal session, ' +
+    'in every tab. To sign out of VCF Automation itself, sign out of the portal';
   readonly recreateTitle =
     'Delete your toolbox pod and create it again with the current settings (files in it are lost)';
   /**
@@ -113,6 +124,10 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
   readonly tokenNote = signal('');
   /** Why the toolbox pod is out of date, if it is: it keeps running until the user recreates it. */
   readonly outdatedNote = signal('');
+  /** Whether the toolbox pod may hold the portal session this page gave it. */
+  private readonly held = signal(false);
+  /** The shell ended, and the pod could not be made to forget the portal session. */
+  readonly cleanupFailed = signal(false);
   @ViewChild('screen', { static: true }) private screen!: ElementRef<HTMLElement>;
   private term!: Terminal;
   private fit = new FitAddon();
@@ -124,6 +139,10 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
   private openedAt = 0;
   /** When the user last typed (or opened the terminal), for IDLE_MS. */
   private lastInput = Date.now();
+  /** Names this tab to the toolbox pod, which keeps it with the token it is given. */
+  private readonly tab = randomName();
+  /** Why the shell ended, if it has: what is left to do is cleanUp. */
+  private ended = '';
   /** What the current connection was made for, to make it again at another size. */
   private link?: { run: number; ns: VsphereNamespace; name: string; shell: string; size: string };
   /** The toolbox pod of the current run, checked before each session token it gets. */
@@ -193,18 +212,29 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
    */
   private forgetOnLeave(): void {
     const l = this.link;
-    if (l && l.run === this.run) {
-      void this.sessionToken.forget(l.ns, l.name).catch(() => undefined);
+    if (!l || !this.held()) {
+      return;
     }
+    // After the shell ended, another tab may have the toolbox: leave it its session.
+    const done = this.ended
+      ? this.sessionToken.release(l.ns, l.name, this.attachment(), l.shell)
+      : this.sessionToken.forget(l.ns, l.name);
+    done.catch(() => undefined);
+  }
+
+  /** Names the current run's connection to the toolbox pod. */
+  private attachment(): string {
+    return `${this.tab}.${this.run}`;
   }
 
   /**
-   * Disconnects and has the pod forget the user's session token: Sign out toolbox, or IDLE_MS
-   * without a keystroke. The shell keeps running; Reconnect passes a token again.
+   * IDLE_MS without a keystroke: disconnects and has the pod forget the user's session token. The
+   * shell keeps running, with the user's files; Reconnect passes a token again. There is no button
+   * for this: Remove toolbox is the one way to end a toolbox by hand.
    */
-  async signOut(why = 'Signed out of your toolbox'): Promise<void> {
+  private async idleSignOut(why: string): Promise<void> {
     const l = this.link;
-    if (!l || l.run !== this.run) {
+    if (!l || !this.held() || this.state() === 'preparing') {
       return;
     }
     const run = this.newRun();
@@ -221,18 +251,61 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
         this.status.set(
           `${why}, but your portal session could not be removed from your toolbox pod: ${message(e)}. ` +
             'kubectl in the pod can act as you until that session expires (an hour at most). ' +
-            'Reconnect, then Sign out toolbox again, to retry; Recreate toolbox removes it with the pod ' +
-            '(files in it are lost). A toolbox from an earlier VKS Terminal version cannot remove it: Recreate toolbox.',
+            'Remove toolbox ends it now, with the pod (files in it are lost).',
         );
       }
       return;
     }
     if (run === this.run) {
+      this.held.set(false);
       this.state.set('stopped');
       this.status.set(
         `${why}: your portal session was removed from your toolbox pod. ` +
           'Your shell keeps running; Reconnect returns to it and signs it in again.',
       );
+    }
+  }
+
+  /**
+   * The shell ended: has the pod forget the portal session, unless the user went on in another tab
+   * (connecting there ends the shell's connection here). Reconnect need not wait for it: the new
+   * connection's token is not the one this removes. The user's files stay.
+   */
+  async cleanUp(): Promise<void> {
+    const l = this.link;
+    const { run, ended } = this;
+    if (!l || !ended || (this.state() !== 'stopped' && !this.cleanupFailed())) {
+      return;
+    }
+    this.cleanupFailed.set(false);
+    this.state.set('stopped');
+    this.tokenNote.set('');
+    this.status.set(`${ended}. Removing your portal session from your toolbox pod…`);
+    try {
+      const kept = await this.sessionToken.release(l.ns, l.name, this.attachment(), l.shell);
+      if (run !== this.run) {
+        return;
+      }
+      this.held.set(kept);
+      this.status.set(
+        kept
+          ? 'Your toolbox was opened in another tab or window, and stays signed in there. ' +
+              'Reconnect moves the terminal back here; Remove toolbox ends it in every tab ' +
+              '(files in it are lost).'
+          : `${ended}. Your portal session was removed from your toolbox pod, which keeps running ` +
+              'with your files. Reconnect starts a new shell and signs it in.',
+      );
+    } catch (e) {
+      if (run === this.run) {
+        this.cleanupFailed.set(true);
+        this.state.set('failed');
+        this.status.set(
+          `${ended}, but your portal session could not be removed from your toolbox pod: ` +
+            `${message(e)}. kubectl in the pod can act as you until that session expires (an hour at ` +
+            'most). Try again, or Remove toolbox, which ends it with the pod in every tab (files in ' +
+            'it are lost). A toolbox from an earlier VKS Terminal version cannot remove it: Remove toolbox.',
+        );
+      }
     }
   }
 
@@ -283,6 +356,11 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
     }
   }
 
+  /** Clears what the terminal shows, and its scrollback, from the page. */
+  private clear(): void {
+    this.term.write('', () => this.term.reset()); // after what is still being written
+  }
+
   private note(text: string): void {
     this.term.write(`\x1b[2m${text.replace(/\n/g, '\r\n')}\x1b[0m\r\n`);
   }
@@ -293,6 +371,7 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
    */
   private newRun(): number {
     const run = ++this.run;
+    this.cleanupFailed.set(false);
     this.session?.close();
     this.session = undefined;
     this.state.set('preparing');
@@ -342,14 +421,19 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
       progress.alive();
       if (mode === 'recreate') {
         await pod.delete(progress);
+        this.held.set(false);
+        this.clear();
       }
       await pod.ensure(progress);
       await pod.waitReady(progress);
       this.toolbox = pod;
+      this.ended = '';
+      this.held.set(true);
       this.connect(run, ns, pod.name, shellName(pod.user));
       void this.sessionToken.send(
         ns,
         pod.name,
+        this.attachment(),
         0,
         () => run === this.run,
         () => pod.verify(),
@@ -406,12 +490,13 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
     const pod = this.toolbox;
     if (l && pod && l.run === this.run && this.state() === 'connected') {
       if (Date.now() - this.lastInput >= IDLE_MS) {
-        void this.signOut(`Disconnected after ${IDLE_MS / 60_000} minutes without typing`);
+        void this.idleSignOut(`Disconnected after ${IDLE_MS / 60_000} minutes without typing`);
         return;
       }
       void this.sessionToken.send(
         l.ns,
         l.name,
+        this.attachment(),
         TOKEN_RENEW_MS,
         () => l.run === this.run,
         () => pod.verify(),
@@ -445,7 +530,8 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
   /**
    * A dropped connection (VCF Automation closes idle ones; a sleeping laptop or a paused
    * background tab lets that happen) reconnects by itself, back to the same shell. A shell that
-   * ended, or a connection that keeps failing, waits for the Reconnect button.
+   * ended, or a connection that keeps failing, waits for the Reconnect button. Only a shell that
+   * ended is signed out: after a drop it may still be at work.
    */
   private closed(run: number, info: CloseInfo): void {
     this.session = undefined;
@@ -468,15 +554,25 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
       return;
     }
     this.state.set('stopped');
-    this.status.set(
-      info.exited
-        ? `${info.reason}. Reconnect to start a new shell; the toolbox pod keeps running.`
-        : `${info.reason}. Reconnect to return to your shell, ` +
-            'which keeps running in the toolbox pod.',
-    );
     this.note(`\r\n[${info.reason}]`);
+    if (info.exited) {
+      this.ended = info.reason;
+      void this.cleanUp();
+      return;
+    }
+    this.status.set(
+      `${info.reason}. Reconnect to return to your shell, which keeps running in the toolbox pod. ` +
+        'The pod may hold your portal session until it expires (an hour at most); ' +
+        'Remove toolbox ends it now and deletes the pod and its files.',
+    );
   }
 
+  /**
+   * Remove toolbox, the one way to end a toolbox by hand: has the pod forget the portal session
+   * (best effort, so that a pod slow to go holds none), then deletes the pod and its ConfigMap, with
+   * the user's files and shell, for every tab. It does not sign the user out of VCF Automation, which
+   * gives a new toolbox a session again: signing out of the portal does that.
+   */
   async remove(): Promise<void> {
     const { ns, cluster } = this.target();
     let pod: ToolboxPod;
@@ -488,19 +584,30 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
     }
     if (
       !confirm(
-        `Delete your toolbox pod ${pod.name} and its ConfigMap? ` +
-          'Opening the terminal again creates a new one.',
+        `Remove your toolbox? This deletes pod ${pod.name} and its ConfigMap, with your files, ` +
+          'your shell and your portal session in it, in every tab that uses it. ' +
+          'Reconnect creates a new one.',
       )
     ) {
       return;
     }
+    const l = this.link;
     const run = this.newRun();
     try {
+      if (l && this.held()) {
+        this.status.set('Removing your portal session from your toolbox pod, then deleting it…');
+        await this.sessionToken.forget(l.ns, l.name).catch(() => undefined);
+      }
       await pod.remove();
       this.alive(run);
+      this.held.set(false);
+      this.clear();
       this.note(`\r\nDeleted toolbox pod ${pod.name} and its ConfigMap.`);
       this.state.set('stopped');
-      this.status.set('Toolbox removed. Reconnect to create it again.');
+      this.status.set(
+        'Toolbox removed, with its files, shell and your portal session. Reconnect creates a new one. ' +
+          'You are still signed in to VCF Automation.',
+      );
     } catch (e) {
       if (!(e instanceof Superseded)) {
         this.state.set('failed');
