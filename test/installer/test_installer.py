@@ -2,22 +2,19 @@
 # The term "Broadcom" refers to Broadcom Inc. and/or its subsidiaries.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Runs VKS Terminal's installers, whole, against a fake vCenter with its Supervisors and a fake
-VCF Automation on this machine (fakes.py), and expects the same of each: the bash and PowerShell
-scripts (addon/install-addon, portal/install-plugin and their .ps1), and the Go installer that
-replaces them, as "go". Python 3.9 or later and openssl; no packages.
+"""Runs the installer, whole, against a fake vCenter with its Supervisors and a fake VCF Automation
+on this machine (fakes.py): `addon` against the first, `plugin` against the second. Python 3.9 or
+later and openssl; no packages.
 
-    SHELLS=bash,pwsh python3 test/installer/test_installer.py -v    the scripts
-    SHELLS=go INSTALL_VKS_TERMINAL_VCFA=installer/dist/test/install-vks-terminal-vcfa_Linux_x86_64 \\
-        python3 test/installer/test_installer.py                    the Go one
+    make -C installer build test                         builds it, and runs these
+    INSTALL_VKS_TERMINAL_VCFA=installer/dist/test/install-vks-terminal-vcfa_Linux_x86_64 \\
+        python3 test/installer/test_installer.py -v      these, with a build that is there
 
-The scripts reach a Supervisor on port 443 only, so with them the fake vCenter is on 127.0.0.1:443,
-which this user must be allowed to listen on (on Linux: root, or
-sysctl net.ipv4.ip_unprivileged_port_start=0).
+$INSTALL_VKS_TERMINAL_VCFA is the installer to run: one of installer/dist/test/, whose waits between
+tries take no time.
 """
 
 import hashlib
-import io
 import json
 import os
 import pathlib
@@ -33,7 +30,6 @@ import zipfile
 
 from fakes import ACCESS_TOKEN, ADDONS, MANAGEMENT, PACKAGE, PASSWORD, PROVIDER_TOKEN, PUBLIC, USER, VERSION, FakeVcfa, FakeVCenter, make_certificate
 
-REPO = pathlib.Path(__file__).resolve().parents[2]
 SERVICE_FILE = f"""apiVersion: data.packaging.carvel.dev/v1alpha1
 kind: PackageMetadata
 metadata:
@@ -93,24 +89,19 @@ MANIFEST = {"name": "VKS Terminal", "vendor": "vks-terminal", "version": VERSION
             "urn": "vmware:vcloud:plugin:vks-terminal", "containerVersion": "9.1.0"}
 SERVICE = f"{MANAGEMENT}/supervisors/sup-1/supervisor-services"
 CATALOG = f"{MANAGEMENT}/supervisor-services"
-# The Go installer to test, as "go": a build whose waits take no time.
-GO = os.environ.get("INSTALL_VKS_TERMINAL_VCFA", "")
-GO = os.path.abspath(GO) if GO else ""
-# The shells to test: those that $SHELLS names, or all that are here.
-SHELLS = [s for s in os.environ.get("SHELLS", "").split(",") if s]
-if not SHELLS:
-    SHELLS = [s for s in ("bash", "pwsh", "powershell") if shutil.which(s) and (os.name != "nt" or s != "bash")]
-    SHELLS += ["go"] if GO else []
-SCRIPTS = any(s != "go" for s in SHELLS)
-# How each option is spelled in PowerShell, where it is not its words run together.
-POWERSHELL = {"vcenter": "VCenter", "vcfa": "Vcfa", "pod_vcfa": "PodVcfa"}
+# The installer to test: a build whose waits take no time (make -C installer build).
+INSTALLER = os.environ.get("INSTALL_VKS_TERMINAL_VCFA", "")
+if not INSTALLER or not os.path.isfile(INSTALLER):
+    sys.exit("test_installer.py: set INSTALL_VKS_TERMINAL_VCFA to the installer to test, one of installer/dist/test/ "
+             "(make -C installer build), or run make -C installer test")
+INSTALLER = os.path.abspath(INSTALLER)
+# What only Linux and macOS have: a terminal the tests can make, and Ctrl-C as a signal.
+posix = unittest.skipUnless(os.name == "posix", "needs a terminal of its own, which the tests make on Linux and macOS only")
 
 
 class Installer:
-    """What the tests of both installers share: the fakes, and how an installer is run in each
-    shell (the classes at the end)."""
+    """What the tests of both commands share: the fakes, and how the installer is run."""
 
-    shell = ""
     tool = ""  # addon or plugin
 
     @classmethod
@@ -125,26 +116,21 @@ class Installer:
             z.writestr("manifest.json", json.dumps(MANIFEST))
             z.writestr("bundle.js", "// the page\n" * 100)
             z.writestr("assets/logo.svg", "<svg/>")
-        # The waits between tries take no time here.
-        (cls.folder / "bin").mkdir()
-        (cls.folder / "bin" / "sleep").write_text("#!/bin/sh\n")
-        (cls.folder / "bin" / "sleep").chmod(0o755)
         cls.start()
         cls.addClassCleanup(cls.fake.stop)
 
     def defaults(self):
-        """The options every run of this installer is given, unless a test says otherwise."""
+        """The options every run of this command is given, unless a test says otherwise."""
         raise NotImplementedError
 
     def command(self, *flags, yes=True, secrets=True, positional=(), **options):
-        """The command line that runs the installer in self.shell, and its environment. flags and
-        options are in bash's spelling, without dashes; an option that is None is left out, and one
-        that is a list is given once for each."""
-        shell = self.shell
+        """The command line that runs the installer, and its environment. flags and options are
+        without their dashes, and with _ for -; an option that is None is left out, and one that is
+        a list is given once for each."""
         options = {**self.defaults(), **options}
         options = {name: value for name, value in options.items() if value is not None}
         flags = (*(["yes"] if yes else []), *flags)
-        # The installers talk to this machine only, whatever proxy the tests are run behind.
+        # The installer talks to this machine only, whatever proxy the tests are run behind.
         env = dict(os.environ)
         for name in ("NO_PROXY", "no_proxy"):
             env[name] = ",".join(filter(None, [env.get(name), "127.0.0.1,localhost,vcenter.test"]))
@@ -153,29 +139,14 @@ class Installer:
         if secrets is True:
             secrets = {"VSPHERE_PASSWORD": PASSWORD} if self.tool == "addon" else {"VCFA_PROVIDER_TOKEN": PROVIDER_TOKEN}
         env.update(secrets or {})
-        script = REPO / ("addon/install-addon" if self.tool == "addon" else "portal/install-plugin")
-        if shell in ("bash", "go"):
-            env["PATH"] = f"{self.folder / 'bin'}{os.pathsep}{env['PATH']}"
-            args = ["bash", str(script)] if shell == "bash" else [GO, self.tool]
-            args += [f"--{f.replace('_', '-')}" for f in flags]
-            for name, value in options.items():
-                for v in value if isinstance(value, list) else [value]:
-                    args += [f"--{name.replace('_', '-')}", v]
-            args += positional
-        else:
-            def spell(name):
-                return "-" + POWERSHELL.get(name, "".join(w.capitalize() for w in name.split("_")))
-
-            quoted = [spell(f) for f in flags]
-            for name, value in options.items():
-                quoted.append(f"{spell(name)} " + ",".join(f"'{v}'" for v in (value if isinstance(value, list) else [value])))
-            quoted += [f"'{p}'" for p in positional]
-            args = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                    f"function global:Start-Sleep {{}}; & '{script}.ps1' {' '.join(quoted)}; exit $LASTEXITCODE"]
-        return args, env
+        args = [INSTALLER, self.tool, *(f"--{f.replace('_', '-')}" for f in flags)]
+        for name, value in options.items():
+            for v in value if isinstance(value, list) else [value]:
+                args += [f"--{name.replace('_', '-')}", v]
+        return [*args, *positional], env
 
     def run_installer(self, *flags, terminal=None, **options):
-        """Runs the installer in self.shell: its exit code and what it said. terminal=False runs it
+        """Runs the installer: its exit code and what it said, on one line. terminal=False runs it
         where there is no terminal to ask on, for certain; otherwise it has the tests' own, if any."""
         args, env = self.command(*flags, **options)
         apart = {}
@@ -183,7 +154,6 @@ class Installer:
             apart = {"creationflags": 0x00000008} if os.name == "nt" else {"start_new_session": True}  # DETACHED_PROCESS
         run = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, timeout=300, **apart)
-        # PowerShell may wrap a long error: compare without line breaks.
         return run.returncode, " ".join(run.stdout.decode("utf-8", "replace").split())
 
     def run_on_terminal(self, answers, *flags, **options):
@@ -192,9 +162,7 @@ class Installer:
         exit code, and everything the terminal showed: what the installer said, and what was typed
         if it echoed."""
         args, env = self.command(*flags, **options)
-        # bash asks, and only then stops the terminal's echo: the answer waits for that.
-        pause = "0.5" if self.shell == "bash" else "0"
-        run = subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("on_terminal.py")), json.dumps(answers), pause, *args],
+        run = subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("on_terminal.py")), json.dumps(answers), *args],
                              env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
         return run.returncode, " ".join(run.stdout.decode("utf-8", "replace").split())
 
@@ -208,22 +176,9 @@ class Installer:
             while (len(self.fake.sessions) < after or (until and not until())) and time.time() < deadline:
                 time.sleep(0.1)
             time.sleep(0.5)
-            os.killpg(run.pid, signal.SIGINT)
+            os.killpg(run.pid, signal.SIGINT)  # as a terminal does
             said = run.communicate(timeout=60)[0].decode("utf-8", "replace")
-        # The script ends by the signal, once it has cleaned up, and the Go installer exits 130: a
-        # shell that ran either shows 130.
-        return 130 if run.returncode == -signal.SIGINT else run.returncode, said
-
-    def needs(self, *shells, posix=False):
-        """Skips a test of what only some installers do, or do only on Linux and macOS."""
-        if self.shell not in shells or (posix and os.name != "posix"):
-            self.skipTest(f"not for {self.shell} on {os.name}")
-
-    def option(self, name):
-        """An option as this shell's installer says it in a message."""
-        if self.shell in ("bash", "go"):
-            return "--" + name.replace("_", "-")
-        return "-" + POWERSHELL.get(name, "".join(w.capitalize() for w in name.split("_")))
+        return run.returncode, said
 
     def setUp(self):
         self.fake.reset()
@@ -234,19 +189,19 @@ class Installer:
             self.assertIn(text, result[1])
 
     def fingerprint(self):
-        """The SHA-256 fingerprint of the fakes' CA, as the installers show it."""
+        """The SHA-256 fingerprint of the fakes' CA, as the installer shows it."""
         der = ssl.PEM_cert_to_DER_cert((self.folder / "ca.pem").read_text())
         return ":".join(f"{b:02X}" for b in hashlib.sha256(der).digest())
 
 
-class Addon(Installer):
-    """install-addon: the add-on on a Supervisor, one of two ways, as a vSphere administrator."""
+class Addon(Installer, unittest.TestCase):
+    """addon: the add-on on a Supervisor, one of two ways, as a vSphere administrator."""
 
     tool = "addon"
 
     @classmethod
     def start(cls):
-        cls.fake = FakeVCenter(cls.folder, 443 if SCRIPTS else 0)
+        cls.fake = FakeVCenter(cls.folder)
 
     def defaults(self):
         return {"vcenter": self.fake.address, "user": USER, "ca": str(self.folder / "ca.pem"), "files": str(self.folder / "files")}
@@ -266,7 +221,7 @@ class Addon(Installer):
         sup.enable("team-a")
         self.assertRun(self.run_installer("status"), 0, "test: both ways, which conflict", f"Supervisor Service {PACKAGE} 0.1.0 CONFIGURED;",
                        "per vSphere Namespace: registration vks-terminal-stable; AddonInstalls: team-a/vks-terminal.",
-                       f"Keep one: {self.option('remove')} asks about each.")
+                       "Keep one: --remove asks about each.")
         sup.service = None
         sup.enable("team-b")
         self.assertRun(self.run_installer("status"), 0,
@@ -372,11 +327,7 @@ class Addon(Installer):
                        f"Creating AddonRepositoryInstall vks-terminal-stable in {PUBLIC}", "Supervisor test offers the add-on.")
         self.assertEqual((sup.has("addonrepositories"), sup.has("addonrepositoryinstalls"), sup.has("addoninstalls")),
                          ([f"{PUBLIC}/vks-terminal-stable"], [f"{PUBLIC}/vks-terminal-stable"], []))
-        sent = [o["sent"] for o in sup.objects.values()]
-        if self.shell not in ("bash", "go"):
-            # PowerShell sends a document that follows a --- with the line break after it.
-            sent = [s.lstrip("\n") for s in sent]
-        self.assertEqual("---\n".join(sent), REPOSITORY_FILE)
+        self.assertEqual("---\n".join(o["sent"] for o in sup.objects.values()), REPOSITORY_FILE)
         self.assertEqual(self.fake.changes, [f"POST {ADDONS}/namespaces/{PUBLIC}/addonrepositories",
                                              f"POST {ADDONS}/namespaces/{PUBLIC}/addonrepositoryinstalls"])
         self.signs_out()
@@ -491,7 +442,7 @@ class Addon(Installer):
         sup.register()
         sup.lingers = 1000
         self.assertRun(self.run_installer("remove"), 1,
-                       f"AddonRepositoryInstall vks-terminal-stable is still there after 5 minutes: run {self.option('remove')} again later")
+                       "AddonRepositoryInstall vks-terminal-stable is still there after 5 minutes: run --remove again later")
         self.assertEqual(sup.has("addonrepositories"), [f"{PUBLIC}/vks-terminal-stable"])
 
     # --- A private registry ---
@@ -520,7 +471,7 @@ class Addon(Installer):
     def test_refuses(self):
         cases = {
             "two ways at once": (("status", "remove"), {}, "one of"),
-            "enable without the way": (("every_cluster",), {"enable": ["team-a"]}, f"{self.option('enable')} goes with {self.option('per_namespace')}"),
+            "enable without the way": (("every_cluster",), {"enable": ["team-a"]}, "--enable goes with --per-namespace"),
             "a name that is no vSphere Namespace's": (("per_namespace",), {"enable": ["Team_A"]}, "not a vSphere Namespace name: Team_A"),
             "an address that is not a host": (("status",), {"vcenter": "https://vc.example.com/ui"}, "vCenter's address must be a host name"),
             "a CA file that is not one": (("status",), {"ca": str(self.folder / "files" / "supervisor-service.yaml")}, "is not a PEM certificate file"),
@@ -540,7 +491,7 @@ class Addon(Installer):
 
     def test_more_than_one_supervisor(self):
         other = self.fake.second_supervisor()
-        self.assertRun(self.run_installer("every_cluster", terminal=False), 1, f"pass {self.option('supervisor')} NAME, or run this in a")
+        self.assertRun(self.run_installer("every_cluster", terminal=False), 1, "pass --supervisor NAME, or run this in a")
         self.assertEqual(self.fake.changes, [])
         self.assertRun(self.run_installer("every_cluster", supervisor="other"), 0, f"Supervisor other has {PACKAGE} {VERSION}.")
         self.assertEqual((self.fake.supervisor.service, other.service), (None, [PACKAGE, VERSION, "CONFIGURED"]))
@@ -581,8 +532,7 @@ class Addon(Installer):
     # --- A name this machine cannot resolve ---
 
     def test_resolve(self):
-        self.needs("bash", "go")
-        name = "vcenter.test" if self.fake.port == 443 else f"vcenter.test:{self.fake.port}"
+        name = f"vcenter.test:{self.fake.port}"
         self.assertRun(self.run_installer("status", vcenter=name, resolve=f"vcenter.test:{self.fake.port}:127.0.0.1"), 0, "test: not installed")
         self.signs_out()
         self.fake.sessions = []
@@ -591,10 +541,10 @@ class Addon(Installer):
 
     # --- On a terminal, and without one ---
 
+    @posix
     def test_asks_on_the_terminal(self):
         """With nothing given, it asks for everything, on the terminal and not on standard input; it
         shows the CA it would trust, which it finds in vCenter's CA list; and the password does not show."""
-        self.needs("bash", "go", posix=True)
         answers = [("vCenter's address (e.g. vcenter.example.com): ", self.fake.address),
                    ("vSphere user (e.g. administrator@vsphere.local): ", USER),
                    ("Trust this CA for vCenter and the Supervisor? [y/N] ", "y"),
@@ -609,15 +559,15 @@ class Addon(Installer):
         self.assertEqual((self.fake.signed_in, self.fake.supervisor.service), (f"{USER}:{PASSWORD}", [PACKAGE, VERSION, "CONFIGURED"]))
         self.signs_out()
 
+    @posix
     def test_asks_which_supervisor(self):
-        self.needs("bash", "go", posix=True)
         other = self.fake.second_supervisor()
         code, shown = self.run_on_terminal([("vCenter has more than one Supervisor. Which one (test, other): ", "other")], "per_namespace")
         self.assertRun((code, shown), 0, "Supervisor other offers the add-on.")
         self.assertEqual((self.fake.supervisor.has("addonrepositories"), other.has("addonrepositories")), ([], [f"{PUBLIC}/vks-terminal-stable"]))
 
+    @posix
     def test_no_is_no(self):
-        self.needs("bash", "go", posix=True)
         sup = self.fake.supervisor
         # A CA is trusted only on a yes, which --yes does not give; without it, nobody signs in.
         for answer in ("", "n", "yes please"):
@@ -640,9 +590,9 @@ class Addon(Installer):
         self.assertRun((code, shown), 1, "Changed nothing.")
         self.assertEqual((self.fake.changes, sup.service), ([], [PACKAGE, "0.1.0", "CONFIGURED"]))
 
+    @posix
     def test_remove_asks_about_each_way(self):
         """A Supervisor with both ways: --remove asks about each, and a no keeps that one."""
-        self.needs("bash", "go", posix=True)
         service = (f"Take the Supervisor Service {PACKAGE} 0.1.0 off Supervisor test? "
                    "The add-on comes off every cluster that no vSphere Namespace's AddonInstall selects. [y/N] ")
         registration = "Delete these? Each AddonInstall takes the add-on off its vSphere Namespace's clusters. [y/N] "
@@ -666,7 +616,6 @@ class Addon(Installer):
 
     def test_without_a_terminal(self):
         """Where it cannot ask, it says what to pass instead, and changes nothing."""
-        self.needs("bash", "go")
         cases = {
             "no vCenter": ({"vcenter": None}, "pass --vcenter HOST, or run this in a terminal"),
             "no user": ({"user": None}, "pass --user USER, or run this in a terminal"),
@@ -680,17 +629,17 @@ class Addon(Installer):
                 self.assertRun(self.run_installer(terminal=False, **options), 1, said)
                 self.assertEqual(self.fake.changes, [])
 
+    @posix
     def test_interrupted(self):
         """Ctrl-C signs out of vCenter."""
-        self.needs("bash", "go", posix=True)
         self.fake.slow = [("GET", ".*/supervisors/summaries", 30)]
         code, said = self.interrupt("status", after=1)
         self.assertEqual((code, self.fake.sessions), (130, ["POST /api/session", "DELETE /api/session"]), said)
         self.assertNotIn("test:", said)
 
 
-class Plugin(Installer):
-    """install-plugin: the portal plugin in VCF Automation, as a provider administrator."""
+class Plugin(Installer, unittest.TestCase):
+    """plugin: the portal plugin in VCF Automation, as a provider administrator."""
 
     tool = "plugin"
 
@@ -757,10 +706,10 @@ class Plugin(Installer):
         zipped = [str(self.folder / "plugin.zip")]
         (self.folder / "not.zip").write_text("not a zip")
         cases = {
-            "organizations and every organization": (("all_orgs",), {"org": ["acme"], "positional": zipped}, f"{self.option('org')} and {self.option('all_orgs')} cannot go together"),
-            "remove for one organization": (("remove",), {"org": ["acme"]}, f"{self.option('remove')} removes the plugin for every organization"),
+            "organizations and every organization": (("all_orgs",), {"org": ["acme"], "positional": zipped}, "--org and --all-orgs cannot go together"),
+            "remove for one organization": (("remove",), {"org": ["acme"]}, "--remove removes the plugin for every organization"),
             "an address that is not one": (("all_orgs",), {"vcfa": "https://vcfa.example.com/provider", "positional": zipped}, "VCF Automation's address must look like https://host[:port]"),
-            "an address for pods that is not one": (("all_orgs",), {"pod_vcfa": "vcfa.example.com", "positional": zipped}, f"{self.option('pod_vcfa')} must look like https://host[:port]"),
+            "an address for pods that is not one": (("all_orgs",), {"pod_vcfa": "vcfa.example.com", "positional": zipped}, "--pod-vcfa must look like https://host[:port]"),
             "an organization's name with a space": ((), {"org": ["ac me"], "positional": zipped}, "unexpected characters in the organization name"),
             "a CA file that is not one": (("all_orgs",), {"ca": str(self.folder / "not.zip"), "positional": zipped}, "is not a PEM certificate file"),
             "a registry that is not one": (("all_orgs",), {"registry": "https://mirror.example.com", "positional": zipped}, "must look like registry.example.com[:port][/path], in lower case"),
@@ -815,7 +764,6 @@ class Plugin(Installer):
     # --- A name this machine cannot resolve ---
 
     def test_resolve(self):
-        self.needs("bash", "go")
         self.fake.install("0.1.0")
         url = f"https://vcenter.test:{self.fake.port}"
         self.assertRun(self.run_installer("remove", vcfa=url, resolve=f"vcenter.test:{self.fake.port}:127.0.0.1"), 0, "Removed VKS Terminal.")
@@ -825,11 +773,11 @@ class Plugin(Installer):
 
     # --- On a terminal, and without one ---
 
+    @posix
     def test_asks_on_the_terminal(self):
         """With nothing given, it asks for everything, on the terminal and not on standard input; it
         shows the root CA VCF Automation sends, which goes into the plugin once trusted; and the
         token does not show."""
-        self.needs("bash", "go", posix=True)
         answers = [("VCF Automation's address (e.g. https://vcfa.example.com): ", self.fake.address),  # a bare host name means https
                    ("Organizations to publish VKS Terminal to, separated by spaces or commas (Enter: every one): ", "acme, globex"),
                    ("Trust this CA, here and in toolbox pods? [y/N] ", "y"),
@@ -846,15 +794,15 @@ class Plugin(Installer):
         self.assertEqual(settings, {"ca": self.ca().strip()})
         self.assertEqual(self.fake.sessions, ["POST /oauth/provider/token", "DELETE /cloudapi/1.0.0/sessions/current"])
 
+    @posix
     def test_enter_is_every_organization(self):
-        self.needs("bash", "go", posix=True)
         answers = [("separated by spaces or commas (Enter: every one): ", "")]
         self.assertRun(self.run_on_terminal(answers, positional=[str(self.folder / "plugin.zip")]), 0, "published to every organization.")
         (plugin,) = self.fake.plugins.values()
         self.assertEqual(plugin["published"], "all")
 
+    @posix
     def test_no_is_no(self):
-        self.needs("bash", "go", posix=True)
         zipped = [str(self.folder / "plugin.zip")]
         old = self.fake.install("0.1.0")
         # A CA is trusted only on a yes, which --yes does not give; without it, no token is sent.
@@ -875,13 +823,12 @@ class Plugin(Installer):
 
     def test_without_a_terminal(self):
         """Where it cannot ask, it says what to pass instead, and changes nothing."""
-        self.needs("bash", "go")
         cases = {
             "no VCF Automation": ({"vcfa": None}, "pass --vcfa URL, or run this in a terminal"),
             "no organizations": ({"flags": ()}, "pass --org ORG or --all-orgs, or run this in a terminal"),
             "no token": ({"secrets": False}, "set VCFA_PROVIDER_TOKEN, or run this in a terminal"),
             "no yes": ({"yes": False}, f"Install VKS Terminal {VERSION} in VCF Automation, published to every organization? Answer in a terminal, or pass --yes."),
-            "no CA": ({"ca": None}, f"VCF Automation's root CA is", f"SHA-256 fingerprint {self.fingerprint()}. Once you have checked that, pass the CA with --ca FILE, or answer in a terminal."),
+            "no CA": ({"ca": None}, "VCF Automation's root CA is", f"SHA-256 fingerprint {self.fingerprint()}. Once you have checked that, pass the CA with --ca FILE, or answer in a terminal."),
         }
         for name, (options, *said) in cases.items():
             with self.subTest(case=name):
@@ -892,16 +839,15 @@ class Plugin(Installer):
 
     def test_no_root_ca_to_show(self):
         """A VCF Automation that sends no root CA, and that this machine does not trust: the CA has to be given."""
-        self.needs("bash", "go")
         other = FakeVCenter(self.folder)  # any server that sends its own certificate only
         self.addCleanup(other.stop)
         self.assertRun(self.install("all_orgs", vcfa=f"https://{other.address}", ca=None), 1,
-                       f"this machine does not trust VCF Automation's certificate, and VCF Automation sends no root CA: pass the CA with {self.option('ca')} FILE")
+                       "this machine does not trust VCF Automation's certificate, and VCF Automation sends no root CA: pass the CA with --ca FILE")
         self.assertEqual(other.sessions, [])
 
+    @posix
     def test_interrupted(self):
         """Ctrl-C ends the session the token was exchanged for, and says what is left undone."""
-        self.needs("bash", "go", posix=True)
         self.fake.slow = [("GET", "/cloudapi/extensions/ui", 30)]
         code, said = self.interrupt("all_orgs", positional=[str(self.folder / "plugin.zip")], after=1)
         self.assertEqual((code, self.fake.sessions), (130, ["POST /oauth/provider/token", "DELETE /cloudapi/1.0.0/sessions/current"]), said)
@@ -911,14 +857,8 @@ class Plugin(Installer):
         self.fake.slow = [("GET", "/cloudapi/extensions/ui/.+", 30)]
         code, said = self.interrupt("all_orgs", positional=[str(self.folder / "plugin.zip")], after=1, until=lambda: any(p["zip"] for p in self.fake.plugins.values()))
         self.assertEqual((code, self.fake.sessions[-1]), (130, "DELETE /cloudapi/1.0.0/sessions/current"), said)
-        if self.shell == "go":
-            # The script says this only when it ends on an error: its trap sees no failure in a Ctrl-C.
-            self.assertIn("VKS Terminal is not installed now: run this again", " ".join(said.split()))
+        self.assertIn("VKS Terminal is not installed now: run this again", " ".join(said.split()))
 
-
-for name in SHELLS:
-    for tool in (Addon, Plugin):
-        globals()[f"{tool.__name__}_{name}"] = type(f"{tool.__name__}_{name}", (tool, unittest.TestCase), {"shell": name})
 
 if __name__ == "__main__":
     unittest.main()

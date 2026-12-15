@@ -7,32 +7,32 @@ VKS 3.7 and later accept next to their built-in one.
 
 ## One way per Supervisor
 
-[`install-addon`](install-addon) puts the add-on on a Supervisor one of two ways, never both:
+`install-vks-terminal-vcfa addon` (the installer of a release, downloaded as in the
+[quickstart](../README.md#quickstart); its source is in [installer](../installer/README.md)) puts
+the add-on on a Supervisor one of two ways, never both. Below, `addon` stands for that command:
 
 | Way | Clusters with the add-on |
 | --- | --- |
-| `install-addon` (the [quickstart](../README.md#quickstart)): the [VKS Terminal Supervisor Service](supervisor-service/) | Every VKS cluster, except one labelled `vks-terminal=disabled` |
-| `install-addon --per-namespace [--enable NS]...`: the catalog's registration, and an AddonInstall per vSphere Namespace | Clusters labelled `vks-terminal=enabled`, in a vSphere Namespace with an AddonInstall |
+| `addon` (the [quickstart](../README.md#quickstart)): the [VKS Terminal Supervisor Service](supervisor-service/) | Every VKS cluster, except one labelled `vks-terminal=disabled` |
+| `addon --per-namespace [--enable NS]...`: the catalog's registration, and an AddonInstall per vSphere Namespace | Clusters labelled `vks-terminal=enabled`, in a vSphere Namespace with an AddonInstall |
 
-With both, neither way controls a cluster's add-on, so `install-addon` refuses the second.
+With both, neither way controls a cluster's add-on, so `addon` refuses the second.
 `--status` shows which way a Supervisor has, and `--remove` takes it off. Installing by hand checks
-nothing: run `--status` first. `install-addon` needs a vSphere administrator, and bash, curl, jq,
-openssl and unzip; `--help` lists its options. On Windows,
-[`install-addon.ps1`](install-addon.ps1) does the same in PowerShell 5.1 or 7, with the options
-spelled `-Status`, `-PerNamespace`, `-Enable NS` and so on.
+nothing: run `--status` first. `addon` needs a vSphere administrator, and nothing installed beside
+it, on macOS, Linux or Windows; `--help` lists its options, which are the same on every system.
 
-The Supervisor Service is not signed, so vCenter installs it as unverified, once the script has
-asked. Every cluster runs the service's version: a later release's `install-addon` upgrades the
-service, and every cluster moves.
+The Supervisor Service is not signed, so vCenter installs it as unverified, once the installer has
+asked. Every cluster runs the service's version: a later release's `addon` upgrades the service,
+and every cluster moves.
 
 For your own registry, [release](#release-it-by-hand) to it. Then `make supervisor` with the same
-`DOMAIN` and `PULL` makes both ways' files in `dist`, and `install-addon --files dist` uses them.
+`DOMAIN` and `PULL` makes both ways' files in `dist`, and `addon --files dist` uses them.
 
 ## Turn it on for a cluster
 
 With the per-vSphere-Namespace way:
 
-1. Once per vSphere Namespace, unless `install-addon --enable` added it, set the vSphere Namespace
+1. Once per vSphere Namespace, unless `addon --enable` added it, set the vSphere Namespace
    in [`vsphere-namespace/addoninstall.yaml`](vsphere-namespace/addoninstall.yaml) and apply it.
 2. Label the cluster. Its ClusterAddon `my-cluster-vks-terminal` turns Ready, and the VKS Terminal
    page offers a terminal. `--overwrite` lets the label change a cluster that was labelled

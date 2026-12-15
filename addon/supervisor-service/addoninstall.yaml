@@ -5,7 +5,7 @@
 #! Supervisor Service's own namespace: hence this service.
 #!
 #! A vSphere Namespace must not have an AddonInstall of its own for the add-on as well: VKS would
-#! report a conflict for its clusters. install-addon refuses to install this service while one exists.
+#! report a conflict for its clusters. The installer refuses to install this service while one exists.
 ---
 apiVersion: addons.kubernetes.vmware.com/v1alpha1
 kind: AddonInstall

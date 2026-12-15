@@ -91,7 +91,7 @@ promote:
 	$(YTT_BUILD) -f build/pkgrepo-build.yaml > dist/catalog/pkgrepo-build.yml && \
 	$(KCTRL) package repository release -y --chdir dist/catalog -v $(VERSION) -t stable
 
-# The two ways onto a Supervisor; a Supervisor has one or the other (install-addon checks):
+# The two ways onto a Supervisor; a Supervisor has one or the other (the installer checks):
 # - dist/addonrepository.yaml, the per-vSphere-Namespace install's registration, which a Supervisor
 #   administrator applies once;
 # - dist/supervisor-service.yaml, the quickstart's Supervisor Service, which turns the add-on on for

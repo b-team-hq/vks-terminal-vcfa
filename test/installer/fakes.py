@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """A vCenter with its Supervisors, and a VCF Automation, on this machine, for testing VKS
-Terminal's installers: just the calls they make, with the state those change, and faults on
+Terminal's installer: just the calls it makes, with the state those change, and faults on
 demand. Every name and secret in them is made up."""
 
 import base64
@@ -102,7 +102,7 @@ class Fake:
         self.server = Server(("127.0.0.1", port), Handler)
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
         self.port = self.server.server_address[1]
-        # As an installer is given it, and as it says it: without the port, if that is 443.
+        # As the installer is given it, and as it says it: without the port, if that is 443.
         self.address = "127.0.0.1" if self.port == 443 else f"127.0.0.1:{self.port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -414,7 +414,7 @@ class FakeVCenter(Fake):
 
 def from_yaml(text):
     """One document of addonrepository.yaml, as the Supervisor would keep it: just what the
-    installers read back. The text itself is kept too, as `sent`."""
+    installer reads back. The text itself is kept too, as `sent`."""
     def field(pattern):
         found = re.search(pattern, text, re.M)
         return found[1].strip("\"'") if found else ""

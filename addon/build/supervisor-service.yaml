@@ -4,7 +4,7 @@
 #! The quickstart's Supervisor Service, as vCenter's Supervisor Services catalog takes it: a
 #! PackageMetadata and a Package. The Package carries its templates (../supervisor-service, which the
 #! Makefile hands over as data) inline, so the Supervisor fetches no image to install it, and one
-#! more file, config/release.yaml, with this release's catalog, package and AddonRelease. install-addon registers
+#! more file, config/release.yaml, with this release's catalog, package and AddonRelease. The installer registers
 #! it with vCenter and installs it; it is not signed, so vCenter asks to accept it as unverified.
 #@ files = {"config/" + f.split("/")[-1]: data.read(f) for f in data.list() if f.startswith("supervisor-service/")}
 #@ release = {"catalog": data.values.pull + "/vks-terminal/catalog:stable", "package": ref(),

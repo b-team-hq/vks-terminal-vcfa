@@ -1,4 +1,4 @@
-// The environment settings the provider adds when installing the plugin: install-plugin puts them
+// The environment settings the provider adds when installing the plugin: the installer puts them
 // in the plugin's own files, as assets/config.json.
 
 // The address the plugin's files are served from (webpack sets it from remoteEntry.js).
@@ -9,13 +9,13 @@ export interface PluginSettings {
   vcfaUrl: string;
   ca: string;
   /**
-   * A private registry that holds a copy of the release (install-plugin --registry), such as
+   * A private registry that holds a copy of the release (the installer's --registry), such as
    * registry.example.com or registry.example.com/mirror; empty to pull from where the add-on says.
    */
   registry: string;
 }
 
-/** A registry host, an optional port, and an optional path, as install-plugin checks it. */
+/** A registry host, an optional port, and an optional path, as the installer checks it. */
 const REGISTRY = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?(\/[a-z0-9]+([._-][a-z0-9]+)*)*$/;
 
 /**

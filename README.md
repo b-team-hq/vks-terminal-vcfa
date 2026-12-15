@@ -37,39 +37,52 @@ user, k9s, and kubectl get nodes](docs/images/vks-terminal.gif)
 Needs VCF 9.1.2 or later with VKS 3.7 or later, and a Supervisor and clusters that can pull from
 `ghcr.io`. Read [Before you roll it out](#before-you-roll-it-out) first.
 
-1. A vSphere administrator turns the add-on on for every VKS cluster:
+1. A vSphere administrator turns the add-on on for every VKS cluster, from macOS or Linux:
 
    ```bash
-   curl -fsSL https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-addon | bash
+   curl -fsSLo install-vks-terminal-vcfa "https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-vks-terminal-vcfa_$(uname -s)_$(uname -m)"
+   chmod +x install-vks-terminal-vcfa
+   ./install-vks-terminal-vcfa addon
    ```
 
    or from Windows, in PowerShell:
 
    ```powershell
-   irm https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-addon.ps1 | iex
+   curl.exe -fsSLo install-vks-terminal-vcfa.exe https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-vks-terminal-vcfa_Windows_x86_64.exe
+   .\install-vks-terminal-vcfa.exe addon
    ```
 
-2. A provider administrator installs the portal plugin:
+2. A provider administrator installs the portal plugin, with the same installer, downloaded the
+   same way:
 
    ```bash
-   curl -fsSL https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-plugin | bash
+   ./install-vks-terminal-vcfa plugin
    ```
 
    or from Windows, in PowerShell:
 
    ```powershell
-   irm https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-plugin.ps1 | iex
+   .\install-vks-terminal-vcfa.exe plugin
    ```
 
 3. Users reload the tenant portal and [open a terminal](#open-a-terminal).
 
-Each script asks for what it needs, and asks before it changes anything. To leave a cluster out,
-label it `vks-terminal=disabled`. From macOS or Linux they need bash, curl, jq, openssl, unzip and
-zip; on Windows, PowerShell 5.1 or 7.
+Each command asks for what it needs, and asks before it changes anything. To leave a cluster out,
+label it `vks-terminal=disabled`. The installer is one file, with nothing to install first: for
+macOS 13 or later, Linux, and Windows 10 or Windows Server 2019 or later, with one for x86-64 and
+one for Arm on macOS and on Linux, and one for x86-64 on Windows. Its source is in
+[installer](installer/README.md).
 
 > **One way per Supervisor.** Use the quickstart or the
 > [per-vSphere-Namespace way](#other-ways-to-set-it-up) on a Supervisor, never both.
-> `install-addon` refuses to add one where the other is.
+> `install-vks-terminal-vcfa addon` refuses to add one where the other is.
+
+The installer is not signed with an Apple or a Microsoft certificate. Downloaded with `curl`, as
+above, it runs. A browser marks what it downloads, and macOS and Windows may then refuse to run
+it: download it with `curl` instead. Windows with Smart App Control on is reported to refuse a
+program that is not signed however it arrived: there, run the Linux one in WSL. To check that a
+file is the one this repository's release workflow built, see
+[the security notes](docs/security.md#building-and-releasing).
 
 ## Other ways to set it up
 
@@ -78,17 +91,13 @@ unsigned Supervisor Service:
 
 | Step | Who | How |
 | --- | --- | --- |
-| 1 | A vSphere administrator, once per Supervisor | `install-addon --per-namespace` |
+| 1 | A vSphere administrator, once per Supervisor | `install-vks-terminal-vcfa addon --per-namespace` |
 | 2 | A provider administrator | [Install the plugin](portal/README.md#install-the-plugin) |
 | 3 | Whoever manages a cluster | [Turn it on for the cluster](addon/README.md#turn-it-on-for-a-cluster) |
 
-To switch ways, remove the current one first with `install-addon --remove`. Piped from curl, options
-go after `bash -s --`; `--help` lists them. In PowerShell they are the same, spelled `-PerNamespace`,
-`-Remove` and so on, and passed to the downloaded script this way:
-
-```powershell
-& ([scriptblock]::Create((irm https://github.com/b-team-hq/vks-terminal-vcfa/releases/latest/download/install-addon.ps1))) -PerNamespace
-```
+To switch ways, remove the current one first with `install-vks-terminal-vcfa addon --remove`.
+Options go after the command, and are the same on every system; `addon --help` and `plugin --help`
+list them, and `--version` says which release the installer installs.
 
 [addon/README.md](addon/README.md) has the details, including using your own registry. To install
 without ghcr.io, from a copy of a release on a private registry, see [docs/air-gap.md](docs/air-gap.md).
@@ -148,12 +157,14 @@ version, and the portal's build refuses to run if they differ from `VERSION`.
 
 This repository was `b-team-hq/vks-terminal` until 0.9.0, and is now `vks-terminal-vcfa`, beside
 [vks-terminal-vcenter](https://github.com/b-team-hq/vks-terminal-vcenter). GitHub redirects the
-old name, so earlier links and quickstart commands keep working. The images and the catalog keep
-their `ghcr.io/b-team-hq/vks-terminal/` paths.
+old name, so earlier links keep working. The images and the catalog keep their
+`ghcr.io/b-team-hq/vks-terminal/` paths. Up to 0.12.0 the installers were scripts (`install-addon`,
+`install-plugin` and their PowerShell versions): those releases' `curl ... | bash` and
+`irm ... | iex` commands find no installer in later ones.
 
 ## Upgrade
 
-Run the new release's `install-addon` and `install-plugin`, as in the quickstart. Toolbox pods made
+Run the new release's installer, `addon` and then `plugin`, as in the quickstart. Toolbox pods made
 by an earlier version keep running, with their files and shell, but the page gives them no session
 until they are recreated: the cluster list marks them "out of date", and **Recreate toolbox**
 deletes the pod, with the files in it, and makes a new one. So before an upgrade:
@@ -206,7 +217,7 @@ version is released once.
    | 1 | `vks-terminal-auth:<version>`, checked and built |
    | 2 | The toolbox images `vks-terminal:<minor>-<version>`, each built with its own build of vks-terminal-auth from the same commit (the build is reproducible, so it is the same binary as step 1's), and tested |
    | 3 | The add-on, into the catalog, once every image has passed and the plugin has built |
-   | 4 | The GitHub release: the plugin zip, `install-plugin` and `install-addon` and their PowerShell versions `install-plugin.ps1` and `install-addon.ps1` (each set to download that release's files), `supervisor-service.yaml`, `addonrepository.yaml`, vks-terminal-auth's archive and `SHA256SUMS` |
+   | 4 | The GitHub release: the plugin zip, the installer `install-vks-terminal-vcfa` for each system (each of that version, so that it downloads that release's files), `supervisor-service.yaml`, `addonrepository.yaml`, vks-terminal-auth's archive and `SHA256SUMS` |
 
    If a run fails for a reason outside the code, such as a registry outage, run it again with
    **Re-run failed jobs**. A fault in the code needs a new version: fix it, and release the next.
@@ -221,6 +232,7 @@ request changes; merge once **CI result** is green.
 | [addon/](addon/README.md) | The vks-terminal VKS add-on, which turns VKS Terminal on for a cluster | `make render DOMAIN=… PULL=…` | CI releases it into a throwaway registry |
 | [auth/](auth/README.md) | vks-terminal-auth, which gives kubectl the user's identity | `make` | `make check` |
 | [image/](image/README.md) | The toolbox images, one per Kubernetes minor version | `make` | `make test` |
+| [installer/](installer/README.md) | `install-vks-terminal-vcfa`, in Go: one file for each system, with `addon` for a vSphere administrator and `plugin` for a provider administrator | `make build` | `make check test` (whole, against a fake vCenter and a fake VCF Automation on this machine: [test/installer](test/installer)) |
 | [portal/](portal/README.md) | The VKS Terminal page, a VCF Automation portal plugin | `npm ci && npm run build` | Install it on a test VCF |
 
 ## Learn more

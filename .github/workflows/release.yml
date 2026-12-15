@@ -4,11 +4,13 @@
 # Jobs that build run third-party code (Go, aqua's CLIs, npm packages and their build tools), so
 # they get a read-only token and log in nowhere. Only the two publish jobs can write, and they run
 # nothing but podman, skopeo, the Carvel tools (checked by SHA-256), jq and gh, on what the build jobs
-# saved:
+# saved (they do not run the installers):
 #   check           read-only: the tag, VERSION and whether this is the first release. It runs in
 #                   the GitHub environment "release", so a reviewer set there approves the run
 #                   before anything builds.
 #   auth            read-only: vks-terminal-auth checked and built; its image and archive saved
+#   installer       read-only: install-vks-terminal-vcfa checked, built for every system and tested
+#                   with a fake vCenter and a fake VCF Automation; the five files saved
 #   image           read-only: vks-terminal:<minor>-<version>, one per Kubernetes minor version, each
 #                   built with vks-terminal-auth from this commit (its build is reproducible),
 #                   tested and saved
@@ -21,9 +23,9 @@
 #                   release bundle vks-terminal/release:<version>, an imgpkg bundle of the GitHub
 #                   release's files whose ImagesLock lists every image and the catalog by digest, for
 #                   a private registry (docs/air-gap.md); and last the GitHub release, with the zip,
-#                   install-plugin, install-addon, their PowerShell versions for Windows,
-#                   addonrepository.yaml, supervisor-service.yaml, vks-terminal-auth's archive and
-#                   their SHA256SUMS.
+#                   the installers the installer job made (one for each system, each of this
+#                   version, so that it downloads this release's files), addonrepository.yaml,
+#                   supervisor-service.yaml, vks-terminal-auth's archive and their SHA256SUMS.
 # The add-on goes into the catalog only once every image has passed and the portal has built. A
 # version with a GitHub release is not released again; a run that failed before it can be run again.
 name: Release
@@ -52,6 +54,11 @@ env:
   PULL: ghcr.io/${{ github.repository_owner }}
   # Fixed once a catalog is published: the add-on's package is vks-terminal.<DOMAIN>.
   DOMAIN: b-team-hq.github.io
+  # The installers of a release: installer/Makefile's TARGETS.
+  INSTALLERS: >-
+    install-vks-terminal-vcfa_Linux_x86_64 install-vks-terminal-vcfa_Linux_aarch64
+    install-vks-terminal-vcfa_Darwin_arm64 install-vks-terminal-vcfa_Darwin_x86_64
+    install-vks-terminal-vcfa_Windows_x86_64.exe
 
 jobs:
   check:
@@ -120,6 +127,31 @@ jobs:
           path: |
             auth/dist/vks-terminal-auth_*.tar.gz
             auth/dist/image.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  installer:
+    name: install-vks-terminal-vcfa
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # test-build checks that the installer is of VERSION, which is the tag's (the check job).
+      - name: Check the installer, build it for every system, and test this system's with a fake vCenter and a fake VCF Automation
+        run: |
+          make -C installer check build test-build test
+          mkdir -p "$RUNNER_TEMP/installer"
+          for file in $INSTALLERS; do cp "installer/dist/$file" "$RUNNER_TEMP/installer/"; done
+      - name: Keep them for the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: ${{ runner.temp }}/installer
           if-no-files-found: error
           retention-days: 1
 
@@ -263,7 +295,7 @@ jobs:
 
   publish:
     name: Add-on, release bundle and the GitHub release
-    needs: [check, publish-images, portal]
+    needs: [check, installer, publish-images, portal]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -278,7 +310,7 @@ jobs:
       AUTH_IMAGE: ${{ needs.publish-images.outputs.auth }}
       TOOLBOX_DIGESTS: ${{ needs.publish-images.outputs.digests }}
     steps:
-      # The repository's own files only: the add-on's templates and Makefile, and the installers.
+      # The repository's own files only: the add-on's templates and Makefile.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -315,24 +347,20 @@ jobs:
         with:
           name: vks-terminal-auth
           path: ${{ runner.temp }}/auth
+      - name: Get the installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: ${{ runner.temp }}/installer
       - name: Assemble the release's files
         run: |
           dist=$RUNNER_TEMP/release
           mkdir -p "$dist"
           cp "$RUNNER_TEMP"/auth/vks-terminal-auth_*.tar.gz "$dist/"
           cp "portal/dist/vks-terminal-$VERSION.zip" addon/dist/addonrepository.yaml addon/dist/supervisor-service.yaml "$dist/"
-          # install-plugin and install-addon, each set to download this release's files when it is
-          # given none.
-          for f in portal/install-plugin addon/install-addon; do
-            sed "s/^release_version=\$/release_version=$VERSION/" "$f" > "$dist/${f##*/}"
-            grep -qx "release_version=$VERSION" "$dist/${f##*/}"
-          done
-          # Their PowerShell versions, for Windows, the same way.
-          q="'"
-          for f in portal/install-plugin.ps1 addon/install-addon.ps1; do
-            sed "s/^\\\$ReleaseVersion = $q$q\$/\\\$ReleaseVersion = $q$VERSION$q/" "$f" > "$dist/${f##*/}"
-            grep -qxF "\$ReleaseVersion = '$VERSION'" "$dist/${f##*/}"
-          done
+          # The installers the installer job made: each is of this version, so it downloads this
+          # release's files when it is given none.
+          for file in $INSTALLERS; do cp "$RUNNER_TEMP/installer/$file" "$dist/"; done
           (cd "$dist" && sha256sum -- * > SHA256SUMS)
       # The same files as an imgpkg bundle, with an ImagesLock of every image a private registry
       # needs, each by digest: the toolbox images, vks-terminal-auth and the add-on catalog (itself a
@@ -370,15 +398,32 @@ jobs:
           {
             echo "VKS Terminal $VERSION. Install the parts of one version together."
             echo
-            echo "- **Quickstart:** a vSphere administrator runs \`install-addon\`, and a provider administrator runs \`install-plugin\`; each asks for what it needs (see the README). Use one way per Supervisor: \`install-addon\` refuses a second. On Windows, \`install-addon.ps1\` and \`install-plugin.ps1\` do the same in PowerShell 5.1 or 7."
-            echo "- **Portal plugin:** \`vks-terminal-$VERSION.zip\`, which \`install-plugin\` downloads and installs."
-            echo "- **Add-on:** package \`vks-terminal.$DOMAIN\` $VERSION in \`$catalog\` ($(imgpkg tag resolve -i "$catalog:$VERSION" | grep -o 'sha256:[0-9a-f]*' | head -n 1)). \`supervisor-service.yaml\` is the Supervisor Service that turns it on for every cluster; \`addonrepository.yaml\` registers the catalog for the per-vSphere-Namespace way. \`install-addon\` installs either."
+            echo "- **Quickstart:** download the installer for your system (below). A vSphere administrator runs \`install-vks-terminal-vcfa addon\`, and a provider administrator runs \`install-vks-terminal-vcfa plugin\`; each asks for what it needs (see the README). Use one way per Supervisor: \`addon\` refuses a second."
+            echo "- **Portal plugin:** \`vks-terminal-$VERSION.zip\`, which \`plugin\` downloads and installs."
+            echo "- **Add-on:** package \`vks-terminal.$DOMAIN\` $VERSION in \`$catalog\` ($(imgpkg tag resolve -i "$catalog:$VERSION" | grep -o 'sha256:[0-9a-f]*' | head -n 1)). \`supervisor-service.yaml\` is the Supervisor Service that turns it on for every cluster; \`addonrepository.yaml\` registers the catalog for the per-vSphere-Namespace way. \`addon\` installs either."
             echo "- **Toolbox images:**"
             for k in $(jq -r '.[]' <<<"$KUBERNETES"); do
               echo "  - \`$REPOSITORY:$k-$VERSION\`: \`$(skopeo inspect --format '{{.Digest}}' "docker://$REPOSITORY:$k-$VERSION")\`"
             done
-            echo "- **For a private registry:** the imgpkg bundle \`$RELEASE_BUNDLE\` holds these files, every image above and the catalog, each by digest. \`imgpkg copy\` takes it to a tarball and on to your registry; docs/air-gap.md has the steps, and \`--registry\` points install-addon and install-plugin at it."
+            echo "- **For a private registry:** the imgpkg bundle \`$RELEASE_BUNDLE\` holds these files, every image above and the catalog, each by digest. \`imgpkg copy\` takes it to a tarball and on to your registry; docs/air-gap.md has the steps, and \`--registry\` points \`addon\` and \`plugin\` at it."
             echo "- **vks-terminal-auth**, in every toolbox image: \`$AUTH_IMAGE\`, and its archive \`vks-terminal-auth_${VERSION}_linux_amd64.tar.gz\`."
+            echo
+            echo "The installer, \`install-vks-terminal-vcfa\`, is one program for each system, with nothing to install first. On macOS or Linux:"
+            echo
+            echo '```sh'
+            echo "curl -fsSLo install-vks-terminal-vcfa \"https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/install-vks-terminal-vcfa_\$(uname -s)_\$(uname -m)\""
+            echo "chmod +x install-vks-terminal-vcfa"
+            echo "./install-vks-terminal-vcfa addon"
+            echo '```'
+            echo
+            echo "On Windows, in PowerShell:"
+            echo
+            echo '```powershell'
+            echo "curl.exe -fsSLo install-vks-terminal-vcfa.exe https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/install-vks-terminal-vcfa_Windows_x86_64.exe"
+            echo ".\\install-vks-terminal-vcfa.exe addon"
+            echo '```'
+            echo
+            echo "The installers are not signed with an Apple or a Microsoft certificate: download them with curl, as above, and see the README if your system refuses to run one. Up to 0.12.0 the installers were scripts: those releases' \`curl ... | bash\` and \`irm ... | iex\` commands find no installer in later ones."
           } > "$notes"
           cat "$notes" >> "$GITHUB_STEP_SUMMARY"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \

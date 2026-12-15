@@ -111,7 +111,8 @@ func TestSecretsLeaveTheEnvironment(t *testing.T) {
 	}
 }
 
-// The cases were run through the script's own jq, which gave the same answers.
+// The cases were run through jq, as the bash installer that this one replaced compared versions,
+// and jq gave the same answers.
 func TestOlder(t *testing.T) {
 	for _, c := range []struct {
 		a, b string
@@ -136,7 +137,8 @@ func TestOlder(t *testing.T) {
 	}
 }
 
-// The cases were run through the script's reply, which gave the same answers.
+// The cases were run through what the bash installer that this one replaced made of a reply
+// (jq, or the reply's first 300 bytes without control characters), which gave the same answers.
 func TestRefusal(t *testing.T) {
 	long := strings.Repeat("é", 200)
 	for _, c := range []struct{ body, want string }{
