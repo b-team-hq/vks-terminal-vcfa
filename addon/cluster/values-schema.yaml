@@ -7,6 +7,10 @@ toolbox:
   #! The toolbox images, tagged <Kubernetes minor>-<VKS Terminal version> (read by the VKS Terminal
   #! page, in the vSphere Namespace; unused in the cluster).
   imageRepository: ""
+  #! Hours until an unused toolbox pod ends by itself, and until one still at work does, once nobody
+  #! is connected (read by the VKS Terminal page; unused in the cluster). 0: never.
+  idleHours: 8
+  busyHours: 24
 rbac:
   #! VCF Automation groups, as the cluster sees them (kubectl auth whoami), bound to cluster roles.
   #! Each in the whole cluster, or with namespace, in that namespace only. One binding per cluster role

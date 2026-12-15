@@ -72,8 +72,26 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
   credential but the user's to fall back on.
 - **No reservations.** Its 2 CPUs, 2 GiB of memory and 4 GiB of disk are limits, with zero CPU and
   memory requests: a vSphere Pod's requests become vSphere reservations.
+- **Ends by itself when unused.** `toolbox-start`, the pod's PID 1, looks at the pod's processes
+  once a minute. A process whose parent is 0 is a connection (the page's terminal and commands, or
+  a user's own `kubectl exec`); each dtach shell and the shell at its prompt are what an unused
+  toolbox has; anything else (a job under the shell, or one handed to PID 1 with `nohup` or `&`)
+  is work. After `toolbox.idleHours` (8) with no connection and no work, or `toolbox.busyHours`
+  (24) after the last connection even with work, it runs `vks-terminal-auth forget`, hangs up the
+  shells, logs `vks-terminal: ended …` and exits 0. The pod's `restartPolicy` is `OnFailure`, so
+  that ends it for good (Succeeded), while a crash restarts the container with the files. The pod
+  cannot delete itself (it has no service account token), so the ended pod stays listed, as
+  "Ended (unused)", until the user opens the terminal again or removes it. The hours come from the
+  add-on through the page, in the ConfigMap's `toolbox-idle.env` (`IDLE_HOURS='8'` and
+  `BUSY_HOURS='24'`, digits only; toolbox-start reads it, never runs it, and a file not like that
+  turns the end off). That key is the one the check above leaves out: it only says when the pod
+  ends itself, which a user who can exec into it can bring about or put off anyway, and a pod keeps
+  the hours it was made with when the add-on's change. A pod without the file (VKS Terminal for
+  vCenter's, whose server deletes its pods) never ends by itself. Whether an ended vSphere Pod
+  stops counting against the namespace's limits is inferred, not checked.
 - **Replaced when it has ended.** A pod that has ended (Failed, for example evicted for lack of
-  memory, or Succeeded) never runs again, so opening the terminal replaces it.
+  memory, or Succeeded, as an unused one does) never runs again, so opening the terminal replaces
+  it, with new files.
 - **Part of the cluster.** Deleting the cluster deletes the pod.
 - **Kept when it is out of date.** A pod made by an earlier VKS Terminal version, or that runs
   another image than the page would start now (the cluster moved to another Kubernetes minor

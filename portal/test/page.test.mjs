@@ -58,7 +58,10 @@ after(() => browser?.close());
 const b64 = (s) => Buffer.from(s).toString('base64');
 
 /** A made-up VCF Automation with one cluster, and a browser signed in to it: tab() opens the page. */
-async function portal(t, { config = {}, version = 'v1.36.1', app = 'dev', old = false } = {}) {
+async function portal(
+  t,
+  { config = {}, version = 'v1.36.1', app = 'dev', old = false, addon = {} } = {},
+) {
   const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
   t.after(() => context.close());
   const s = {
@@ -115,6 +118,7 @@ async function portal(t, { config = {}, version = 'v1.36.1', app = 'dev', old = 
         data: {
           imageRepository: 'ghcr.io/example/vks-terminal/vks-terminal',
           addonVersion: '9.9.9',
+          ...addon,
         },
       });
     }
@@ -433,4 +437,56 @@ test('recreating and removing clear the terminal; reconnecting does not', async 
     assert.doesNotMatch(await shown(page), /MARKER/);
     await mark();
   }
+});
+
+test('a toolbox gets the add-on idle hours, or 8 and 24, and ends for good only on exit 0', async (t) => {
+  for (const [addon, want] of [
+    [{}, "IDLE_HOURS='8'\nBUSY_HOURS='24'\n"],
+    [{ idleHours: '2', busyHours: '0' }, "IDLE_HOURS='2'\nBUSY_HOURS='0'\n"],
+  ]) {
+    const s = await portal(t, { addon });
+    await s.open();
+    assert.equal(s.configMap.data['toolbox-idle.env'], want);
+    assert.equal(s.pod.spec.restartPolicy, 'OnFailure');
+  }
+});
+
+test('an invalid idle setting in the add-on says so, and makes no pod', async (t) => {
+  const s = await portal(t, { addon: { idleHours: '8h' } });
+  const page = await s.tab();
+  await button(page, 'Open terminal').click();
+  await says(page, 'invalid idleHours (8h)');
+  assert.equal(s.pod, undefined);
+});
+
+test('changed idle settings keep the session; other changed settings do not', async (t) => {
+  const s = await portal(t);
+  const page = await s.open();
+  s.configMap.data['toolbox-idle.env'] = "IDLE_HOURS='0'\nBUSY_HOURS='0'\n";
+  s.shells[0].drop();
+  await until(() => s.shells.length === 1, 'the reconnection');
+  await until(() => connected(page), 'connected');
+  s.configMap.data['vks-terminal.env'] += "VCFA_URL='https://elsewhere.test'\n";
+  s.shells[0].drop();
+  await says(page, 'are not what VKS Terminal gave it');
+});
+
+test('a toolbox that ended unused shows so in the list, and opening makes a new one', async (t) => {
+  const s = await portal(t);
+  await s.open();
+  const ended = s.pod;
+  ended.status = {
+    phase: 'Succeeded',
+    containerStatuses: [{ state: { terminated: { exitCode: 0, reason: 'Completed' } } }],
+  };
+  s.shells.splice(0);
+  s.shellRuns = false;
+  s.session = undefined;
+  const page = await s.tab();
+  await page.getByRole('cell', { name: 'Ended (unused)', exact: true }).waitFor();
+  await button(page, 'Open terminal').click();
+  await signedIn(s, page);
+  assert.notEqual(s.pod, ended);
+  assert.ok(s.ran.includes('delete pod'));
+  assert.match(await shown(page), /ended by itself after it went unused/);
 });

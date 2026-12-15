@@ -67,7 +67,17 @@ export interface AddonSettings {
   /** The toolbox images, one tag per Kubernetes minor version. */
   imageRepository: string;
   addonVersion: string;
+  /**
+   * Hours after which a toolbox pod ends by itself when unused, and when still at work but nobody
+   * has been connected (0: never). An add-on from before these settings has neither: 8 and 24.
+   */
+  idleHours: number;
+  busyHours: number;
 }
+
+/** The add-on's idle hours when its ConfigMap has none. */
+export const DEFAULT_IDLE_HOURS = 8;
+export const DEFAULT_BUSY_HOURS = 24;
 
 const CCI = '/cci/kubernetes/apis';
 const SNS = `${CCI}/infrastructure.cci.vmware.com/v1alpha2`;
@@ -333,7 +343,25 @@ export class Vcfa {
         `ConfigMap ${configMap} names no toolbox image repository (imageRepository).`,
       );
     }
-    return { imageRepository, addonVersion: data?.['addonVersion'] ?? '' };
+    const hours = (key: string, fallback: number): number => {
+      const value = data?.[key];
+      if (value === undefined || value === '') {
+        return fallback;
+      }
+      if (!/^[0-9]{1,4}$/.test(value)) {
+        throw new Error(
+          `ConfigMap ${configMap} has an invalid ${key} (${value}): ` +
+            'it must be a whole number of hours, 0 for never.',
+        );
+      }
+      return Number(value);
+    };
+    return {
+      imageRepository,
+      addonVersion: data?.['addonVersion'] ?? '',
+      idleHours: hours('idleHours', DEFAULT_IDLE_HOURS),
+      busyHours: hours('busyHours', DEFAULT_BUSY_HOURS),
+    };
   }
 
   /**
