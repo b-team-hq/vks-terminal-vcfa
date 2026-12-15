@@ -1,4 +1,4 @@
-// Package cli is vks-terminal-auth's commands: token, setup, credential, status and version.
+// Package cli is vks-terminal-auth's commands: token, setup, credential, release, status and version.
 package cli
 
 import (
@@ -12,6 +12,8 @@ Commands (in a toolbox pod made by VKS Terminal):
   token       save the portal session token read from standard input (the page runs this)
   forget      remove the portal session token and the cached cluster credential (the page runs
               this when you leave it, sign out of the toolbox, or stop typing for a while)
+  release     forget, unless your shell still runs or another browser tab has saved a token
+              since: prints "removed" or "kept" (the page runs this when your shell ends)
   setup       write the kubectl contexts portal:<cluster> and portal:<vSphere Namespace>,
               unless the kubeconfig exists already (the pod's start runs this)
   credential  kubectl's credential plugin for portal:<cluster>: a short-lived client
@@ -21,6 +23,8 @@ Commands (in a toolbox pod made by VKS Terminal):
 
 Settings: $VKS_TERMINAL_ENV (default /opt/vks-terminal/vks-terminal.env), with the cluster's CA as
 cluster-ca.crt next to it. State: $VKS_TERMINAL_STATE (default /var/lib/vks-terminal).
+$VKS_TERMINAL_ATTACHMENT, which the page sets, names its connection for token and release;
+$VKS_TERMINAL_SHELL is the socket of the shell, for release.
 `
 
 // Run runs the command in args and returns the exit code: 0, 1 if the command failed, 2 if args
@@ -36,6 +40,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, e *Env) int {
 		err = e.token(stdin)
 	case "forget":
 		err = e.state.Forget()
+	case "release":
+		err = e.release(stdout)
 	case "setup":
 		err = e.setup(stdout)
 	case "credential":

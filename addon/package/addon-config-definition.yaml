@@ -45,8 +45,9 @@ spec:
               type: array
               description: >-
                 VCF Automation groups, as the cluster sees them (kubectl auth whoami), bound to cluster
-                roles in the whole cluster, or with namespace, in that namespace only. Kubernetes' own
-                system: groups are refused.
+                roles in the whole cluster, or with namespace, in that namespace only. Each cluster role
+                gets one binding per place, vks-terminal:<cluster role>, listing its groups exactly as
+                written. Kubernetes' own system: groups are refused.
               default: []
               items:
                 type: object

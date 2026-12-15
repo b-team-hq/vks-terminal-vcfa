@@ -97,10 +97,11 @@ environment.
    ```bash
    npm run format   # Prettier, 100 characters a line; inline templates stay as written
    npm run build
+   npm test         # the page in Google Chrome ($CHROME for another Chromium), against a made-up pod
    ```
 
 3. [Install](#install-the-plugin) the zip on a test VCF Automation and try it.
-4. Open a pull request. CI checks the formatting and builds the zip.
+4. Open a pull request. CI checks the formatting, builds the zip and runs the tests.
 
 ## Troubleshooting
 
@@ -124,9 +125,9 @@ environment.
 | `src/app/home.component.ts`, `shell.component.ts` | The page's frame, holding the cluster list or the terminal |
 | `src/app/kubernetes-objects.ts` | The parts of the Kubernetes objects the page reads |
 | `src/app/plugin-settings.ts` | The settings `install-plugin` adds (`assets/config.json`) |
-| `src/app/pod-commands.ts` | The commands the page runs in the pod: the user's shell, `vks-terminal-auth token` and `vks-terminal-auth forget` |
+| `src/app/pod-commands.ts` | The commands the page runs in the pod: the user's shell, and `vks-terminal-auth`'s `token`, `forget` and `release` |
 | `src/app/pod-exec.ts` | The exec websocket protocol: a shell in a terminal, or a command without one |
-| `src/app/session-token.ts` | Passes the user's session token to the pod |
+| `src/app/session-token.ts` | Passes the user's session token to the pod, and has the pod forget it |
 | `src/app/terminal-view.component.ts`, `.css` | The terminal (xterm.js), its buttons, reconnecting and resizing |
 | `src/app/toolbox-objects.ts` | What a toolbox pod is: its name, image, labels, pod and ConfigMap objects, and its state |
 | `src/app/toolbox-pod.ts` | The user's toolbox pod: created, waited for, replaced, removed |
@@ -134,5 +135,6 @@ environment.
 | `src/app/version.ts` | The plugin's version, which the image tag carries |
 | `src/main.ts`, `src/index.html` | Unused, but Angular's builder needs them |
 | `src/plugin.ts` | What the portal loads (`"exposes": "Navigation"`): the page's component and its route |
+| `test/` | Tests of the page in Chrome: a made-up portal, VCF Automation and toolbox pod |
 | `webpack.config.js` | Module federation: what the plugin shares with the portal |
 | `zip.mjs` | Makes the zip after `ng build`, and checks the versions |

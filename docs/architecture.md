@@ -108,10 +108,22 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
 - **It signs out when left alone.** After 30 minutes without a keystroke, the page disconnects and
   has the pod forget the session token ([below](#the-session-token)). The shell keeps running;
   **Reconnect** returns to it. Output alone does not count as use.
-- **The buttons.** **Reconnect** returns to the user's shell (the pod keeps running). **Sign out
-  toolbox** disconnects and has the pod forget the session token, as an idle terminal does. **Recreate
+- **It signs out when the shell ends** (`exit`), once the pod confirms that it did
+  ([below](#the-session-token)), and says so; the pod and its files stay. A connection that only
+  dropped signs nothing out: the shell may still be at work. When the page gives up reconnecting it
+  says the pod may still hold the session, and that **Remove toolbox** ends it.
+- **The buttons.** **Reconnect** returns to the user's shell (the pod keeps running). **Recreate
   toolbox** makes a new pod with the current settings; its shells and files are lost. **Remove
-  toolbox** deletes the pod and its ConfigMap.
+  toolbox** has the pod forget the session token (best effort), then deletes the pod and its
+  ConfigMap, with the files, the shell and the session, for every tab. It is the one way to end a
+  toolbox by hand.
+- **No sign-out button.** Credentials live in one place here, the pod: VKS Terminal keeps no
+  sign-in of its own, and the page passes the pod the portal session the user is signed in with.
+  So deleting the pod ends everything VKS Terminal holds, and a button that only signed the toolbox
+  out would add nothing: the page would hand the next connection the same portal session. Signing
+  out of the VCF Automation portal is the real sign-out. (The vCenter flavor's server keeps a
+  sign-in of its own that could supply a new pod, so there one button does both: **Sign out and
+  delete toolbox**.)
 
 A login shell first shows two lines (`toolbox-info --brief`): the cluster, its vSphere Namespace
 and Kubernetes version, and a pointer to `toolbox-info`, which describes the toolbox as YAML or
@@ -127,10 +139,18 @@ JSON: the cluster, kubectl's contexts, and the CLIs with their versions
 - **The pod keeps it in a file.** `vks-terminal-auth token` takes one line of at most 64 KiB and
   saves it as `/var/lib/vks-terminal/portal-token`, mode 600. The token is never in an address or a
   command line.
-- **The pod forgets it.** When the user leaves the page, clicks **Sign out toolbox**, or types
-  nothing for 30 minutes, the page runs `vks-terminal-auth forget` in the pod, which removes the
-  token and the cached cluster certificate. A token on its way to the pod lands first, never after.
-  Both contexts then stop working until the terminal connects again.
+- **The pod forgets it.** When the user leaves the page, removes the toolbox, or types nothing for
+  30 minutes, the page runs `vks-terminal-auth forget` in the pod, which removes the token and the
+  cached cluster certificate. A token on its way to the pod lands first, never after. Both contexts
+  then stop working until the terminal connects again.
+- **Unless another tab has the toolbox.** Tabs share the user's shell, and the one that connected
+  last has it: the terminal in the earlier one ends as if the shell had. So when its terminal ends, a
+  page runs `vks-terminal-auth release` instead. Each token comes with the connection it is for, in
+  `$VKS_TERMINAL_ATTACHMENT`: a name the tab made up, and a number that counts up. `release` does
+  what `forget` does only if the shell's dtach no longer answers and no other tab, or later
+  connection of this one, has given a token since; it asks and removes under one lock, so that a
+  newer token cannot fall in between. If it fails, the page offers **Try again**. A toolbox from an
+  earlier version has no `release`; there, **Remove toolbox** removes the token with the pod.
 - **Or it expires.** If the page cannot reach the pod as it goes (a tab closed at once, a lost
   connection, a toolbox from an earlier version without `forget`), the token works until it
   expires, an hour at most. Signing out of the portal does not reach the pod either, except as
@@ -183,7 +203,7 @@ between versions.
 | Writable volumes | `/home/toolbox`, `/tmp`, `/var/lib/vks-terminal` (`$VKS_TERMINAL_STATE`) |
 | Start | `vks-terminal: ready` or `vks-terminal: install failed` in the log |
 | Shell | `bash -l` under `dtach`, with `ps`, `setsid` and `stty` |
-| Token | `vks-terminal-auth token`, one line on standard input; `vks-terminal-auth forget` removes it |
+| Token | `vks-terminal-auth token`, one line on standard input, for the connection in `$VKS_TERMINAL_ATTACHMENT` (`<tab>.<number>`); `vks-terminal-auth forget` removes it; `vks-terminal-auth release`, with the same variable and the shell's socket in `$VKS_TERMINAL_SHELL`, removes it or not, and prints `removed` or `kept` |
 
 ## The menu entry
 

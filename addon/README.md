@@ -79,11 +79,17 @@ For other groups, set `{group, clusterRole}` pairs, with `namespace` to limit on
 [`vsphere-namespace/addonconfig.yaml`](vsphere-namespace/addonconfig.yaml) and apply it.
 `kubectl auth whoami` in a toolbox shows a user's groups as the cluster sees them.
 
+Changing the entries, or upgrading from 0.11.0 or earlier, which made one binding per entry
+(`vks-terminal:<cluster role>:<group>`), takes no access away in between: kapp creates and updates
+the new bindings first and deletes the bindings that are no longer needed after that
+([`cluster/kapp-config.yaml`](cluster/kapp-config.yaml)). `./test-rbac` checks what
+[`cluster/`](cluster) renders; it needs ytt and jq.
+
 ## Values
 
 | Value | Default | Meaning |
 | --- | --- | --- |
-| `rbac.bindings` | `[]` | `{group, clusterRole[, namespace]}` entries. Each makes ClusterRoleBinding `vks-terminal:<cluster role>:<group>` in the cluster or, with `namespace`, RoleBinding `vks-terminal:<cluster role>:<group>` in that namespace (which must exist). Kubernetes' own `system:` groups are refused: `system:authenticated`, for one, is every user and service account of the cluster. Bind `cluster-admin` only to a group whose members you would make cluster administrators. |
+| `rbac.bindings` | `[]` | `{group, clusterRole[, namespace]}` entries. The entries without `namespace` make one ClusterRoleBinding `vks-terminal:<cluster role>` per cluster role, and the entries with it one RoleBinding `vks-terminal:<cluster role>` per cluster role in each namespace (which must exist). Each binding lists every group given its role there, exactly as written, once. No group name is part of a binding's name, so two groups can never share or overwrite a binding. Kubernetes' own `system:` groups are refused: `system:authenticated`, for one, is every user and service account of the cluster. Bind `cluster-admin` only to a group whose members you would make cluster administrators. |
 | `toolbox.imageRepository` | `<PULL>/vks-terminal/vks-terminal` | The toolbox images ([../image](../image/README.md)) |
 
 VKS also makes ConfigMap `<cluster>-vks-terminal` in the cluster's vSphere Namespace, with
