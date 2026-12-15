@@ -57,6 +57,9 @@ command:
   vks-terminal-kubeconfig:
     exec: vks-terminal-kubeconfig version
     exit-status: 0
+  vks-terminal-shell:
+    exec: vks-terminal-shell --version
+    exit-status: 0
   jq:
     exec: jq --version
     exit-status: 0

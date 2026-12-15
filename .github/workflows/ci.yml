@@ -89,6 +89,12 @@ jobs:
           persist-credentials: false
       - name: Check (gofmt, vet, tests) and build vks-terminal-auth
         run: make -C auth
+      # The tests that start real shells, which the Go image cannot (it has no dtach): with Ubuntu
+      # 24.04's dtach, the toolbox image's.
+      - name: vks-terminal-shell with real shells
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends dtach
+          make -C auth check-shell DTACH=/usr/bin/dtach
       - name: Summary
         run: |
           { echo '### vks-terminal-auth'; echo '```'; cat auth/dist/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
