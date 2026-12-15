@@ -8,6 +8,7 @@
 #   clis          the CLIs every image carries, and the ones for one Kubernetes version (clis/)
 #   auth          vks-terminal-auth, from its image (AUTH_IMAGE)
 #   toolbox-info  toolbox-info, built from toolbox-info/ with Go (GO_IMAGE)
+#   shell         vks-terminal-shell, built from ../auth (build context auth-source) with Go (GO_IMAGE)
 # The last stage, FROM scratch, stacks them. Every layer but the last (this Kubernetes version's CLIs)
 # is the same in every image, so a registry or a node stores it once.
 
@@ -34,6 +35,21 @@ RUN files=$(gofmt -l .); [ -z "$files" ] || { echo "gofmt: format $files" >&2; e
     go vet ./... && go test -count=1 ./... \
  && go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=${VERSION}" \
       -o /out/toolbox-info .
+
+# vks-terminal-shell, the command of every terminal connection: it starts the user's shell under
+# dtach, or returns to it. It is in ../auth's module, which make passes as the build context
+# auth-source, because vks-terminal-auth release shares its code for the shell (internal/dtach); it
+# links none of the code that handles credentials. Checked (that code only, as ../auth's make check
+# covers the rest) and built as toolbox-info is, from Go's standard library only.
+FROM ${GO_IMAGE} AS shell
+ARG VERSION
+ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local GOPROXY=off
+COPY --from=auth-source / /src/
+WORKDIR /src
+RUN files=$(gofmt -l cmd/vks-terminal-shell internal/dtach); [ -z "$files" ] || { echo "gofmt: format $files" >&2; exit 1; }; \
+    go vet ./cmd/vks-terminal-shell ./internal/dtach && go test -count=1 ./internal/dtach \
+ && go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=${VERSION}" \
+      -o /out/vks-terminal-shell ./cmd/vks-terminal-shell
 
 # The operating system: a root filesystem (/rootfs) cut from Ubuntu 24.04 packages with Canonical's
 # Chisel, holding only the files of the slices listed below; no apt, no dpkg. Chisel reads the noble,
@@ -142,6 +158,7 @@ COPY --from=overlay /out/ /
 COPY --from=clis /out/all/ /
 COPY --from=auth /vks-terminal-auth /usr/local/bin/vks-terminal-auth
 COPY --from=toolbox-info /out/toolbox-info /usr/local/bin/toolbox-info
+COPY --from=shell /out/vks-terminal-shell /usr/local/bin/vks-terminal-shell
 # VKS Terminal's licence and notice, and Go's licence, from the vks-terminal-auth archive. The
 # overlay's /usr/share/doc/vks-terminal/THIRD-PARTY says where every part's licence is.
 COPY --from=auth /licenses/ /usr/share/doc/vks-terminal/

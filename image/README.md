@@ -125,4 +125,5 @@ of `clis/all/aqua.yaml`, [which versions](../docs/toolbox.md#which-versions), an
 | [`os/slices/`](os/slices/) | The Chisel slices for bash-completion and dtach |
 | [`overlay/`](overlay/) | Files the image carries as they are: `toolbox-start`, the login shell's setup, and `THIRD-PARTY`, which says where every part's licence is |
 | [`tests/`](tests/) | The goss tests, the pod's settings for them, and `run`, which tests one image |
+| [`../auth/cmd/vks-terminal-shell/`](../auth/cmd/vks-terminal-shell/main.go) | `vks-terminal-shell`, which the build checks and builds as it does toolbox-info, from `../auth` (the build context `auth-source`, which make passes) |
 | [`toolbox-info/`](toolbox-info/) | `toolbox-info`, in Go with no dependencies ([what it shows](../docs/toolbox.md#toolbox-info)). The build checks it (`gofmt`, `go vet`, `go test`) and builds it in the Go image `../auth` pins. |

@@ -5,7 +5,10 @@
 #                   dist/vks-terminal-auth_<version>_linux_amd64.tar.gz  the binary and its licences
 #                   dist/SHA256SUMS
 #                   image vks-terminal-auth:<version>  FROM scratch: the archive, unpacked
-#   make check    gofmt, go vet and the tests only
+#   make check    gofmt, go vet and the tests only (the tests with the race detector)
+#   make check-shell DTACH=/usr/bin/dtach
+#                 the tests of vks-terminal-shell that start real shells: with that dtach (the Go image
+#                 has none, so make check skips them), and bash and a pseudo-terminal
 #   make clean    removes dist/
 #
 # The build is reproducible: the same source and Go image give the same binary, archive and image.
@@ -16,7 +19,7 @@ GO_IMAGE := docker.io/library/golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4
 # Go in its container, on this folder (read-only), without network access.
 GO := podman run --rm --network none -e GOTOOLCHAIN=local -e GOFLAGS=-mod=mod -v "$(CURDIR):/src:ro,z" -w /src
 
-.PHONY: release check clean
+.PHONY: release check check-shell clean
 
 release: check
 	@echo "$(VERSION)" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "VERSION is not X.Y.Z" >&2; exit 1; }
@@ -33,7 +36,12 @@ release: check
 	@echo "  image vks-terminal-auth:$(VERSION) $$(podman image inspect --format '{{.Id}}' vks-terminal-auth:$(VERSION) | cut -c1-12)"
 
 check:
-	$(GO) $(GO_IMAGE) sh -euc 'files=$$(gofmt -l .); [ -z "$$files" ] || { echo "gofmt: format $$files" >&2; exit 1; }; go vet ./...; go test -count=1 ./...'
+	$(GO) $(GO_IMAGE) sh -euc 'files=$$(gofmt -l .); [ -z "$$files" ] || { echo "gofmt: format $$files" >&2; exit 1; }; go vet ./...; go test -race -count=1 ./...'
+
+check-shell:
+	test -x "$(DTACH)"
+	$(GO) -v "$(abspath $(DTACH)):/pod/bin/dtach:ro,z" $(GO_IMAGE) \
+	  sh -euc 'PATH=/pod/bin:$$PATH go test -race -count=1 -v -run "^TestShell" ./internal/dtach'
 
 clean:
 	rm -rf dist

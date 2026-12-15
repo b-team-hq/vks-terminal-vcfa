@@ -85,15 +85,24 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
 - **It outlives the connection.** The page runs `bash -l` under `dtach`, one per user
   (`/tmp/vks-terminal/<user>` in the pod). Leaving the page or losing the connection leaves the
   shell running; opening the terminal again returns to it, until the user types `exit`.
+- **One program starts it.** The command of every terminal connection is the toolbox image's
+  `vks-terminal-shell USER ROWS COLS` ([`auth/cmd/vks-terminal-shell`](../auth/cmd/vks-terminal-shell/main.go)):
+  no script, and nothing in the exec address but the name and the size. The page first asks the
+  pod once whether it has the program (`vks-terminal-shell --version`); a toolbox from before it
+  gets the script that did the same job, with `ps`, `setsid` and `stty`. VKS Terminal for vCenter
+  runs the same program, the same way.
 - **The command sets the size.** In a vSphere Pod the exec protocol's size messages do not work:
   the first is ignored (the shell stays 80x25) and the second stops all further input while the
   connection stays open. So the page sends none: the command that starts the shell sets its rows
-  and columns with `stty`. When the terminal changes size, the page waits half a second for it to
-  settle and connects again at the new size, back to the same shell.
+  and columns (from 2 by 10 up to 1000 by 1000). When the terminal changes size, the page waits half
+  a second for it to settle and connects again at the new size, back to the same shell.
 - **Returning redraws the screen.** Returning to a shell, the command first ends that shell's
-  earlier clients (a dropped connection leaves its exec process running), then attaches one row
-  short and sets the full size half a second later. The size change makes the shell, or a
-  full-screen program such as k9s, redraw.
+  other clients (a dropped connection leaves its exec process running). It finds them in `/proc`,
+  by their exact command line, and tells the shell's own dtach (the one that holds the socket's
+  listening end) from them. It then sets the shell's terminal one row short, waits until the
+  shell's programs have taken that change (their SIGWINCH is no longer pending, not a guessed
+  time), and attaches at the full size. That size change, a real one whatever the size was
+  before, makes the shell, or a full-screen program such as k9s, redraw.
 - **It stays connected.** VCF Automation closes an exec connection after about 150 seconds
   without traffic (close code 1001, "Connection Idle Timeout"). The page sends an empty stdin frame
   (no keystroke) every 30 seconds, and reconnects up to three times in a row when a connection
@@ -198,7 +207,7 @@ between versions.
 | CAs | `ca.crt` (VCF Automation's, optional) and `cluster-ca.crt` next to the settings |
 | Writable volumes | `/home/toolbox`, `/tmp`, `/var/lib/vks-terminal` (`$VKS_TERMINAL_STATE`) |
 | Start | `vks-terminal: ready` or `vks-terminal: install failed` in the log |
-| Shell | `bash -l` under `dtach`, with `ps`, `setsid` and `stty` |
+| Shell | `vks-terminal-shell USER ROWS COLS`: `bash -l` under `dtach`, socket `/tmp/vks-terminal/USER`. Pages for toolboxes without it run a script with `dtach`, `ps`, `setsid` and `stty` |
 | Token | `vks-terminal-auth token`, one line on standard input, for the connection in `$VKS_TERMINAL_ATTACHMENT` (`<tab>.<number>`); `vks-terminal-auth forget` removes it; `vks-terminal-auth release`, with the same variable and the shell's socket in `$VKS_TERMINAL_SHELL`, removes it or not, and prints `removed` or `kept` |
 
 ## The menu entry
