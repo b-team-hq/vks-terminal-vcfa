@@ -19,14 +19,32 @@ main() {
 }
 
 # One record per package, with its control fields from apt's index of the same archive (notably
-# Source, which Ubuntu's security data is keyed on).
+# Source, which Ubuntu's security data is keyed on). One apt-cache call answers for every package:
+# the Ubuntu image keeps no apt cache, so each call reads the whole index again.
 write_records() {
-  local name version arch stanza n=0 bare=0
+  local name version arch n=0 bare=0 work wanted=()
+  work=$(mktemp -d)
+  zstd -dc "$manifest" | jq -r 'select(.kind == "package") | [.name, .version, .arch] | @tsv' > "$work/packages"
+  mapfile -t wanted < <(awk -F'\t' '{print $1 "=" $2}' "$work/packages")
+  # apt-cache leaves out a package it does not know, and may fail for it: the others' stanzas count.
+  if [ "${#wanted[@]}" -gt 0 ]; then
+    apt-cache show "${wanted[@]}" > "$work/shown" 2>/dev/null || true
+  fi
+  # Each package's first stanza, in a file of its own: stanzas/NAME=VERSION.
+  mkdir "$work/stanzas"
+  [ ! -s "$work/shown" ] || awk -v dir="$work/stanzas" 'BEGIN {RS = ""} {
+      name = version = ""
+      lines = split($0, line, "\n")
+      for (i = 1; i <= lines; i++) {
+        if (line[i] ~ /^Package: /) name = substr(line[i], 10)
+        if (line[i] ~ /^Version: /) version = substr(line[i], 10)
+      }
+      file = dir "/" name "=" version
+      if (name != "" && !(file in seen)) { seen[file] = 1; print > file; close(file) }
+    }' "$work/shown"
   while IFS=$'\t' read -r name version arch; do
-    # The first stanza; awk reads to the end, so apt-cache never writes to a closed pipe.
-    stanza=$(apt-cache show "$name=$version" 2>/dev/null | awk 'NF == 0 {done = 1} !done') || stanza=""
-    if [ -n "$stanza" ]; then
-      printf '%s\n' "$stanza" | control_fields > "$out/$name"
+    if [ -s "$work/stanzas/$name=$version" ]; then
+      control_fields < "$work/stanzas/$name=$version" > "$out/$name"
     else
       # Not in apt's index (should not happen: both read the same archive); the record still names
       # the package and its exact version.
@@ -35,7 +53,8 @@ write_records() {
       bare=$((bare + 1))
     fi
     n=$((n + 1))
-  done < <(zstd -dc "$manifest" | jq -r 'select(.kind == "package") | [.name, .version, .arch] | @tsv')
+  done < "$work/packages"
+  rm -rf "$work"
   echo "dpkg-status: $n package records ($bare without apt's control fields)"
 }
 
