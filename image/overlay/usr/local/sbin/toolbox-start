@@ -4,9 +4,18 @@
 # for, and stays up for kubectl exec. If a step fails, it prints why and "vks-terminal: install
 # failed" instead, so that the page shows the failure rather than a terminal that cannot work. The root filesystem may be read-only: the pod mounts writable
 # volumes at /var/lib/vks-terminal, /home/toolbox and /tmp.
+#
+# With idle settings next to the settings (toolbox-idle.env, from the VKS Terminal page), it ends
+# the pod once it goes unused: it forgets the user's session, says why, and exits 0, which with the
+# pod's restartPolicy OnFailure ends the pod for good (see watch_idle). Without them (VKS Terminal
+# for vCenter's pods, whose server deletes them) it stays up until the pod is deleted.
 set -u
 state=/var/lib/vks-terminal
 settings=${VKS_TERMINAL_ENV:-/opt/vks-terminal/vks-terminal.env}
+idle_settings=$(dirname "$settings")/toolbox-idle.env
+# Seconds in an hour and between two looks at the pod; only the tests change them.
+hour=${VKS_TERMINAL_IDLE_HOUR:-3600}
+poll=${VKS_TERMINAL_IDLE_POLL:-60}
 
 main() {
   check_volumes ||
@@ -29,6 +38,7 @@ fail() {
 
 # The writable volumes are there: the state, the kubeconfig's directory and the shells' sockets,
 # whose directory is the user's alone, as vks-terminal-shell makes it.
+# shellcheck disable=SC2174 # /tmp is a volume, so -m applies to vks-terminal, the only one made
 check_volumes() {
   mkdir -p "$state" "$HOME/.kube" 2>/dev/null &&
     mkdir -p -m 700 /tmp/vks-terminal 2>/dev/null &&
@@ -58,13 +68,109 @@ set_up_kubectl() {
 }
 
 # Stays up as PID 1. Bash, unlike sleep, reaps the processes handed to PID 1, such as the dtach shells
-# the page keeps (one per user), and exits at once when the pod is deleted.
+# the page keeps (one per user), and exits at once when the pod is deleted. With idle settings it
+# ends the pod once it goes unused (watch_idle).
 stay() {
   trap 'exit 0' TERM INT
+  read_idle_settings
+  local step=3600
+  if [ "$idle_hours" -gt 0 ] || [ "$busy_hours" -gt 0 ]; then
+    step=$poll
+    echo "$idle_hours $busy_hours" > "$state/idle" 2>/dev/null
+  fi
+  last_activity=$SECONDS last_attached=$SECONDS
   while :; do
-    sleep 3600 &
-    wait $!
+    sleep "$step" &
+    sleeper=$!
+    wait "$sleeper"
+    if [ "$step" = "$poll" ]; then watch_idle; fi
   done
+}
+
+# The idle settings: IDLE_HOURS and BUSY_HOURS, whole numbers of hours (0, missing or no file: never). Each
+# line must be KEY='digits'; the file is read, never run. A file that is not like that turns both
+# off and says so: a pod is better kept than ended by a setting nobody meant.
+idle_hours=0 busy_hours=0 shells=()
+read_idle_settings() {
+  [ -r "$idle_settings" ] || return 0
+  local line idle=0 busy=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      '') ;;
+      IDLE_HOURS=\'*\') idle=${line#IDLE_HOURS=\'} idle=${idle%\'} ;;
+      BUSY_HOURS=\'*\') busy=${line#BUSY_HOURS=\'} busy=${busy%\'} ;;
+      *) idle=bad ;;
+    esac
+  done < "$idle_settings"
+  if ! [[ $idle =~ ^[0-9]{1,4}$ && $busy =~ ^[0-9]{1,4}$ ]]; then
+    echo "vks-terminal: $idle_settings is not two whole numbers of hours; the toolbox never ends by itself" >&2
+    return 0
+  fi
+  idle_hours=$((10#$idle)) busy_hours=$((10#$busy))
+}
+
+# Ends the pod (end_unused) when it has been unused for IDLE_HOURS, or for BUSY_HOURS since anyone
+# was last connected, whichever comes first. Each look sorts the pod's processes:
+# - a process whose parent is 0 is a connection into the pod (kubectl exec, which is how the page's
+#   terminal, its token commands and a user's own `kubectl exec` arrive): someone is connected;
+# - toolbox-start itself, its sleep, the ps it runs, each dtach shell's own process (a child of
+#   PID 1 named dtach) and that dtach's shell are what an unused toolbox has;
+# - anything else runs on its own, under a shell or handed to PID 1 (nohup, &): the toolbox is at
+#   work, though nobody is connected.
+# A connection resets both clocks; work resets only the idle one, so a forgotten k9s or watch ends
+# BUSY_HOURS after the user left, and a long job has that long to finish.
+watch_idle() {
+  local -A parent=() name=()
+  local pid ppid comm busy=0 attached=0 top depth
+  shells=()
+  ps -eo pid=,ppid=,comm= > "$state/.processes" 2>/dev/null || return 0
+  while read -r pid ppid comm; do
+    parent[$pid]=$ppid name[$pid]=$comm
+  done < "$state/.processes"
+  for pid in "${!parent[@]}"; do
+    [ "$pid" = "$$" ] && continue
+    if [ "${parent[$pid]}" = 0 ]; then
+      attached=1
+      continue
+    fi
+    # The process's ancestor just below PID 1 (or a connection), and how far below it it is.
+    top=$pid depth=0
+    while [ -n "${parent[$top]:-}" ] && [ "${parent[$top]}" != "$$" ] && [ "${parent[$top]}" != 0 ]; do
+      top=${parent[$top]} depth=$((depth + 1))
+    done
+    [ "${parent[$top]:-}" = "$$" ] || continue # part of a connection, or gone meanwhile
+    if [ "$top" = "$sleeper" ] || [ "${name[$top]}" = ps ]; then
+      continue
+    fi
+    if [ "${name[$top]}" = dtach ] && [ "$depth" -le 1 ]; then
+      if [ "$depth" = 0 ]; then shells+=("$pid"); fi
+      continue
+    fi
+    busy=1
+  done
+  if [ "$attached" = 1 ]; then
+    last_attached=$SECONDS
+  fi
+  if [ "$attached" = 1 ] || [ "$busy" = 1 ]; then
+    last_activity=$SECONDS
+  fi
+  if [ "$idle_hours" -gt 0 ] && [ $((SECONDS - last_activity)) -ge $((idle_hours * hour)) ]; then
+    end_unused "after $idle_hours idle hours"
+  fi
+  if [ "$busy_hours" -gt 0 ] && [ $((SECONDS - last_attached)) -ge $((busy_hours * hour)) ]; then
+    end_unused "$busy_hours hours after anyone was last connected"
+  fi
+}
+
+# end_unused WHEN: forgets the user's session, hangs up the shells and ends the pod (exit 0).
+end_unused() {
+  echo "vks-terminal: ended $1"
+  if [ -r "$settings" ]; then
+    /usr/local/bin/vks-terminal-auth forget >/dev/null 2>&1 ||
+      echo "vks-terminal: could not forget the session; the pod's memory goes with it" >&2
+  fi
+  if [ "${#shells[@]}" -gt 0 ]; then kill -TERM "${shells[@]}" 2>/dev/null; fi
+  exit 0
 }
 
 main

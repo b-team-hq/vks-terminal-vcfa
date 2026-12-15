@@ -36,6 +36,23 @@ spec:
               #! A repository without a tag or digest: a lowercase registry host, an optional port, and
               #! a path, such as registry.example.com/vks-terminal/vks-terminal.
               pattern: '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+$'
+            idleHours:
+              type: integer
+              description: >-
+                A user's toolbox pod ends by itself after this many hours with no terminal or kubectl
+                exec connected and nothing running in it; its files go with it, and opening the
+                terminal makes a new one. 0: never. Pods made before a change keep their value.
+              default: 8
+              minimum: 0
+              maximum: 8760
+            busyHours:
+              type: integer
+              description: >-
+                A toolbox pod with something still running in it (a job, a forgotten k9s or watch)
+                ends by itself this many hours after anyone was last connected to it. 0: never.
+              default: 24
+              minimum: 0
+              maximum: 8760
         rbac:
           type: object
           default: {}
@@ -99,3 +116,5 @@ spec:
       data:
         addonVersion: "(@= data.values.version @)"
         imageRepository: {{ .Values.toolbox.imageRepository | quote }}
+        idleHours: {{ .Values.toolbox.idleHours | quote }}
+        busyHours: {{ .Values.toolbox.busyHours | quote }}

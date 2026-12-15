@@ -4,6 +4,7 @@
 import type { PodObject } from './kubernetes-objects';
 import {
   FAILED_LINE,
+  IDLE_KEY,
   READY_LINE,
   STUCK,
   podState,
@@ -11,6 +12,7 @@ import {
   toolboxName,
   toolboxObjects,
   toolboxOutdated,
+  toolboxEndedUnused,
   toolboxUser,
 } from './toolbox-objects';
 import { SHELL_CHECK_COMMAND } from './pod-commands';
@@ -123,12 +125,14 @@ export class ToolboxPod {
     }
     let why = toolboxMismatch(pod, this.user, this.image);
     if (!why) {
+      // The idle settings are left out: they only say when the pod ends itself, which its user can
+      // bring about anyway, and a toolbox keeps the ones it was made with when the add-on's change.
       const data = await this.vcfa.configMap(this.ns, this.name);
-      const want = this.settingsData;
+      const want = Object.entries(this.settingsData).filter(([k]) => k !== IDLE_KEY);
       const same =
         data !== undefined &&
-        Object.keys(data).length === Object.keys(want).length &&
-        Object.entries(want).every(([k, v]) => data[k] === v);
+        Object.keys(data).filter((k) => k !== IDLE_KEY).length === want.length &&
+        want.every(([k, v]) => data[k] === v);
       if (!same) {
         why = `its settings, ConfigMap ${this.name}, are not what VKS Terminal gave it`;
       }
@@ -205,8 +209,11 @@ export class ToolboxPod {
     progress.alive();
     if (existing) {
       progress.note(
-        `Your toolbox pod ${this.name} has stopped (${podState(existing)}) ` +
-          'and cannot run again; replacing it.',
+        toolboxEndedUnused(existing)
+          ? `Your toolbox pod ${this.name} ended by itself after it went unused, ` +
+              'and its files went with it; making a new one.'
+          : `Your toolbox pod ${this.name} has stopped (${podState(existing)}) ` +
+              'and cannot run again; replacing it.',
       );
       await this.vcfa.delete(this.ns, 'pods', this.name);
       await this.waitGone(progress);

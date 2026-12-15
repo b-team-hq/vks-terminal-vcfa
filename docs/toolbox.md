@@ -17,6 +17,14 @@ Each CLI comes with its bash completion, where it can write one; kubectx and kub
 image carries their project's. [`toolbox-info`](#toolbox-info)
 lists every CLI and its version.
 
+## When the toolbox ends
+
+A toolbox made by the VKS Terminal page for VCF Automation ends by itself, with its files, after 8
+hours with no terminal or `kubectl exec` connected and nothing running in it, or 24 hours after
+anyone was last connected if something still runs (the add-on's `toolbox.idleHours` and
+`toolbox.busyHours`; 0 is never). The login shell says so. Opening the terminal again makes a new
+one. Keep what matters outside the pod.
+
 ## toolbox-info
 
 `toolbox-info` describes the toolbox as one document: YAML by default, coloured on a terminal
