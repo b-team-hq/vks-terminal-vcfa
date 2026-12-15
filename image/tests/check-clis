@@ -4,6 +4,7 @@ know about them:
 
 - every CLI has a test in clis.yaml that runs it, and a place in docs/toolbox.md's table of tools,
   which names no CLI (outside its Ubuntu row) that no set installs;
+- no CLI is both in the set for every image and in a Kubernetes version's: an image would get two;
 - kubectl, antctl and calicoctl follow the version lines docs/toolbox.md gives for each Kubernetes
   version ("Which versions"): the image tests cannot tell that one talks to another line. They are
   checked against the guide only: when a Kubernetes version is added, update both.
@@ -138,6 +139,10 @@ def check(root, catalog=None):
     tied = {name: pins for name, pins in sets.items() if name != "all"}
     if sorted(lines) != sorted(tied):
         problems.append(f"docs/toolbox.md has version lines for {sorted(lines)}, image/clis sets for {sorted(tied)}")
+    for cli in sorted({cli_of[p] for p in sets.get("all", {}) if p in cli_of}):
+        also = [name for name, pins in tied.items() if cli in {cli_of.get(p) for p in pins}]
+        if also:
+            problems.append(f"{cli} is in image/clis/all and in the sets of {', '.join(also)}: keep one")
     rows = catalog_lines(catalog) if catalog else {}
     for kubernetes, pins in tied.items():
         versions = {cli_of.get(p): v for p, v in pins.items()}

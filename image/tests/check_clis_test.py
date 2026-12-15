@@ -83,6 +83,10 @@ class CheckClis(unittest.TestCase):
         self.change("image/clis/all/aqua.yaml", r"^  - name: derailed/k9s@.*\n", "")
         self.refused("k9s is in the table of docs/toolbox.md, \"The tools\", but in no set")
 
+    def test_tool_in_all_and_in_a_version(self):
+        self.change("image/clis/all/aqua.yaml", r"\Z", f"  - name: kubernetes/kubectl@{self.version(self.oldest, 'kubernetes/kubectl')}\n")
+        self.refused(f"kubectl is in image/clis/all and in the sets of {self.oldest}, .*: keep one")
+
     def test_antctl_of_another_line(self):
         if self.lines[self.oldest]["antctl"] == self.lines[self.newest]["antctl"]:
             self.skipTest("one Antrea line for every Kubernetes version")
