@@ -45,6 +45,7 @@ from inside:
 | Tests | Check |
 | --- | --- |
 | [`tests/clis.yaml`](tests/clis.yaml) | Every CLI runs, and kubectl is the tag's version |
+| [`tests/kubeconfig.yaml`](tests/kubeconfig.yaml) | `vks-terminal-kubeconfig` keeps the context and namespaces that kubectl set |
 | [`tests/licenses.yaml`](tests/licenses.yaml) | VKS Terminal's licence and notice, every CLI's licence, and the Ubuntu packages' copyright files |
 | [`tests/scanners.yaml`](tests/scanners.yaml) | The dpkg records scanners read |
 | [`tests/shell.yaml`](tests/shell.yaml) | What a user's shell needs and shows: the login shell's first lines, `toolbox-info`, bash completion, and the commands the page's shell command uses |

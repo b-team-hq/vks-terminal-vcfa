@@ -55,20 +55,6 @@ command:
     stdout:
       - _kube_contexts
       - _kube_namespaces
-  # What VKS Terminal for vCenter runs before it replaces a kubeconfig (docs/toolbox.md).
-  vks-terminal-kubeconfig keeps the user's context and namespaces:
-    exec: >-
-      d=$(mktemp -d) && cd "$d" &&
-      new='{"apiVersion":"v1","kind":"Config","current-context":"a","contexts":[
-      {"name":"a","context":{"cluster":"a","user":"a"}},
-      {"name":"b","context":{"cluster":"b","user":"b","namespace":"b"}}]}' &&
-      echo "$new" > old && echo "$new" > new &&
-      kubectl --kubeconfig old config use-context b &&
-      kubectl --kubeconfig old config set-context a --namespace=apps &&
-      vks-terminal-kubeconfig keep-choices old new &&
-      [ "$(kubectl --kubeconfig new config view
-      -o 'jsonpath={.current-context} {.contexts[*].context.namespace}')" = "b apps b" ]
-    exit-status: 0
   A login shell has clear:
     exec: bash -lic 'type -t clear'
     exit-status: 0

@@ -16,7 +16,7 @@
 REPOSITORY ?= vks-terminal
 KUBERNETES ?= $(sort $(notdir $(wildcard clis/[0-9]*)))
 VERSION := $(shell cat ../VERSION)
-# Go, for toolbox-info: the image ../auth builds with, pinned there.
+# Go, for toolbox-info and vks-terminal-kubeconfig: the image ../auth builds with, pinned there.
 GO_IMAGE := $(shell sed -n 's/^GO_IMAGE := //p' ../auth/Makefile)
 
 # Without AUTH_IMAGE, the images carry vks-terminal-auth built from this checkout.

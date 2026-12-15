@@ -9,8 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 )
 
 // choices is what the user chooses in a kubeconfig.
@@ -22,37 +20,6 @@ type choices struct {
 			Namespace string `json:"namespace"`
 		} `json:"context"`
 	} `json:"contexts"`
-}
-
-// keepChoices gives the kubeconfig in file newFile the choices in oldFile.
-func keepChoices(oldFile, newFile string, view func(file string) ([]byte, error)) error {
-	var old choices
-	out, err := view(oldFile)
-	var exit *exec.ExitError
-	switch {
-	case errors.As(err, &exit) && exit.Exited():
-		// kubectl ran and cannot read it: the user broke it, and has chosen nothing in it.
-	case err != nil:
-		return fmt.Errorf("kubectl config view: %w", err)
-	default:
-		if err := json.Unmarshal(out, &old); err != nil {
-			return fmt.Errorf("kubectl config view: %w", err)
-		}
-	}
-	b, err := os.ReadFile(newFile)
-	if err != nil {
-		return err
-	}
-	if b, err = apply(old, b); err != nil {
-		return fmt.Errorf("%s: %w", newFile, err)
-	}
-	// Not made if it is gone: what started this was interrupted, and a later run has cleaned up.
-	f, err := os.OpenFile(newFile, os.O_WRONLY|os.O_TRUNC, 0)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(b)
-	return errors.Join(err, f.Close())
 }
 
 // apply returns the kubeconfig (JSON) with the choices made in old, and everything else as it was.
