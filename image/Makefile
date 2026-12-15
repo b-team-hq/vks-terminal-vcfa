@@ -2,7 +2,7 @@
 # clis/), tagged with it and VKS Terminal's version (../VERSION), such as vks-terminal:1.36-0.7.0.
 #
 #   make                build vks-terminal-auth (../auth), then every image with it; each image
-#                       also builds and tests toolbox-info (toolbox-info/)
+#                       also builds and tests toolbox-info and vks-terminal-kubeconfig
 #   make test           start each image as a VKS Terminal pod starts it, and check it (tests/run)
 #   make 1.36           build one image; make test-1.36 tests it
 #

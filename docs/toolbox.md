@@ -146,7 +146,7 @@ documentation says which istioctl versions a mesh supports.
 | Toolbox files | `toolbox-start`, the login shell's setup, `/usr/share/doc/vks-terminal/THIRD-PARTY`, and in `/usr/local/share/vks-terminal` the CLI sets the image was built from | Yes |
 | Shared CLIs | argocd, cilium, cmctl, helm, hubble, imgpkg, istioctl, k9s, kctrl, kubectx, kubens, velero, yq, each with its licence in `/usr/share/doc/<cli>` | Yes |
 | vks-terminal-auth | `/usr/local/bin/vks-terminal-auth`, and VKS Terminal's licence and notice and Go's licence in `/usr/share/doc/vks-terminal` (two layers) | Yes |
-| toolbox-info | `/usr/local/bin/toolbox-info` | Yes |
+| toolbox-info, vks-terminal-kubeconfig | `/usr/local/bin/toolbox-info`, `/usr/local/bin/vks-terminal-kubeconfig` | Yes |
 | CLIs for one Kubernetes version | antctl, calicoctl, kubectl, each with its licence | No |
 
 An image is about 1.4 GB unpacked; all but about 200 MB of it is in the shared layers, so a
@@ -155,8 +155,24 @@ every file 1970, so that builds of the same sources give the same layers.) The b
 vks-terminal-auth and the licence files from the vks-terminal-auth image of the same version:
 built from `auth/` first (a release does the same: the build is reproducible, so it is the binary the
 release publishes).
-It builds toolbox-info itself, from `image/toolbox-info/`, with the Go image `auth/` builds with,
-once its tests pass.
+It builds toolbox-info and vks-terminal-kubeconfig itself, from their folders in `image/`, with the
+Go image `auth/` builds with, once their tests pass.
+
+## vks-terminal-kubeconfig
+
+[VKS Terminal for vCenter](https://github.com/b-team-hq/vks-terminal-vcenter) runs the same toolbox
+images, and replaces the kubeconfig in its pods whenever the user's clusters or tokens change. It
+runs `vks-terminal-kubeconfig keep-choices OLD NEW` first, on a new kubeconfig that nothing uses yet:
+
+- `NEW`, in JSON, gets the current context of `OLD`, also when `NEW` has no such context: kubectl
+  then refuses to run, rather than use a cluster the user did not choose.
+- Each context of `NEW` that `OLD` has too gets the namespace it has there, if it has one.
+- If kubectl cannot read `OLD`, `NEW` gets no current context.
+- It exits 0 when `NEW` is ready to use. Otherwise it says why, and `NEW` is not to be used.
+
+This is a contract with another repository, whose release names a toolbox image of its own choice: a
+change that breaks it needs a new command name, beside this one. Nothing in VKS Terminal for VCF
+Automation uses it.
 
 ## Chiselled Ubuntu
 
