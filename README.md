@@ -90,8 +90,10 @@ without ghcr.io, from a copy of a release on a private registry, see [docs/air-g
 ## Open a terminal
 
 1. In the tenant portal, open **VKS Terminal**, at the top of Build & Deploy > Services.
-2. Find the cluster. Its **vks-terminal add-on** column must say *installed*. If not, the cluster
-   may be new (give it a few minutes), labelled `vks-terminal=disabled`, or need
+2. Find the cluster. Its **vks-terminal add-on** column must say *installed* or *configured*
+   (*configured* when you may not read the cluster's ClusterAddon, which says whether the add-on
+   has finished installing). *installing* means give it a few minutes; *failed* has VKS's reason in
+   its tooltip. *not installed* means the cluster is labelled `vks-terminal=disabled` or needs
    [turning on](addon/README.md#turn-it-on-for-a-cluster).
 3. Click **Open terminal**. The first time, the page creates your toolbox pod, which takes a few
    seconds.
@@ -142,9 +144,19 @@ until they are recreated: the cluster list marks them "out of date", and **Recre
 deletes the pod, with the files in it, and makes a new one. So before an upgrade:
 
 1. Tell your users when it happens, and that their toolbox will need **Recreate toolbox** after it.
-2. Each user saves what they need from `/home/toolbox` while their terminal still works: push it to
-   a Git repository, or copy it out with `kubectl cp` from a machine that can reach the vSphere
-   Namespace. Only they can say what matters in it.
+2. Each user copies what they need from `/home/toolbox` to their own machine, and checks the copy.
+   On a machine whose kubectl reaches the vSphere Namespace, with the toolbox pod's name from
+   `kubectl get pods -n my-namespace -l app.kubernetes.io/name=vks-terminal`:
+
+   ```bash
+   kubectl cp -n my-namespace my-toolbox-pod:/home/toolbox/notes.txt notes.txt
+   kubectl exec -n my-namespace my-toolbox-pod -- sha256sum /home/toolbox/notes.txt
+   sha256sum notes.txt   # the same digest (macOS: shasum -a 256)
+   ```
+
+   Only they can say what matters in it. Copy the files, not the whole folder: `.kube` and caches
+   are made again. The toolbox has no Git and no SSH, so pushing from it to a Git repository works
+   only for someone who has put a Git client there.
 3. Upgrade. Users then open the terminal, read the "out of date" note, and choose when to recreate.
 
 Nothing recreates a toolbox without its user's click.
@@ -177,7 +189,7 @@ version is released once.
    | Step | What |
    | --- | --- |
    | 1 | `vks-terminal-auth:<version>`, checked and built |
-   | 2 | The toolbox images `vks-terminal:<minor>-<version>`, each built with that vks-terminal-auth (by digest) and tested |
+   | 2 | The toolbox images `vks-terminal:<minor>-<version>`, each built with its own build of vks-terminal-auth from the same commit (the build is reproducible, so it is the same binary as step 1's), and tested |
    | 3 | The add-on, into the catalog, once every image has passed and the plugin has built |
    | 4 | The GitHub release: the plugin zip, `install-plugin` and `install-addon` and their PowerShell versions `install-plugin.ps1` and `install-addon.ps1` (each set to download that release's files), `supervisor-service.yaml`, `addonrepository.yaml`, vks-terminal-auth's archive and `SHA256SUMS` |
 

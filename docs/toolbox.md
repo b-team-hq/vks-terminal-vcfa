@@ -96,6 +96,37 @@ toolbox-info is a Go program with no dependencies (`image/toolbox-info/`). It re
 settings and the versions the image build recorded, and asks kubectl for its contexts
 (`kubectl config view`).
 
+## vks-terminal-kubeconfig
+
+[VKS Terminal for vCenter](https://github.com/b-team-hq/vks-terminal-vcenter) runs the same toolbox
+images, and replaces the kubeconfig in its pods whenever the user's clusters or tokens change. It
+writes the new kubeconfig (`NEW`, in JSON) beside the user's (`OLD`), then runs
+`vks-terminal-kubeconfig replace OLD NEW`, which renames `NEW` over `OLD` once:
+
+- `NEW` has the current context of `OLD`, also when `NEW` has no such context: kubectl then refuses
+  to run, rather than use a cluster the user did not choose.
+- Each context of `NEW` that `OLD` has too has the namespace it has there, if it has one.
+
+It reads `OLD` with kubectl, without the user's kuberc (whose defaults could hide contexts). If
+kubectl cannot read it, it tries once more after a pause, as kubectx may have been writing it; if it
+still cannot, `NEW` gets no current context.
+
+Meanwhile it holds kubectl's lock on `OLD` (`OLD.lock`, which `kubectl config` commands make), and
+keeps it for a quarter of a second after the rename: a `kubectl config` command that read `OLD` before
+the rename then fails (`file exists`) rather than write `OLD`'s contexts back over `NEW`'s. It waits
+up to two seconds for the lock, and then goes on without it, as a `kubectl config` command that is
+killed leaves the lock behind. kubectx and kubens take no lock, so if `OLD` changed while it was read,
+it reads it again, up to three times.
+
+It exits 0 once `NEW` is in place. It exits 1 if it is not, saying why: `OLD` is then as it was, and
+`NEW` is not to be used. It exits 2 for a usage error only, so that VKS Terminal for vCenter can tell
+an image whose `vks-terminal-kubeconfig` has no `replace`, and do the job itself.
+
+This is a contract with another repository, whose release names a toolbox image of its own choice: a
+change that breaks it needs a new command name, beside this one. VKS Terminal for vCenter's CI runs
+its setup with this program, built from a tag of this repository. Nothing in VKS Terminal for VCF
+Automation uses it.
+
 ## In place of the vcf CLI
 
 The toolbox has no `vcf` CLI: the portal session gives kubectl the user's identity, which was the
@@ -180,6 +211,7 @@ documentation says which istioctl versions a mesh supports.
 | Shared CLIs | argocd, cilium, cmctl, helm, hubble, imgpkg, istioctl, k9s, kctrl, kubectx, kubens, velero, yq, each with its licence in `/usr/share/doc/<cli>` | Yes |
 | vks-terminal-auth | `/usr/local/bin/vks-terminal-auth`, and VKS Terminal's licence and notice and Go's licence in `/usr/share/doc/vks-terminal` (two layers) | Yes |
 | toolbox-info | `/usr/local/bin/toolbox-info` | Yes |
+| vks-terminal-kubeconfig | `/usr/local/bin/vks-terminal-kubeconfig` | Yes |
 | CLIs for one Kubernetes version | antctl, calicoctl, kubectl, each with its licence | No |
 
 An image is about 1.4 GB unpacked; all but about 200 MB of it is in the shared layers, so a
@@ -188,8 +220,8 @@ every file 1970, so that builds of the same sources give the same layers.) The b
 vks-terminal-auth and the licence files from the vks-terminal-auth image of the same version:
 built from `auth/` first (a release does the same: the build is reproducible, so it is the binary the
 release publishes).
-It builds toolbox-info itself, from `image/toolbox-info/`, with the Go image `auth/` builds with,
-once its tests pass.
+It builds toolbox-info and vks-terminal-kubeconfig itself, from their folders in `image/`, with the
+Go image `auth/` builds with, once their tests pass.
 
 ## Chiselled Ubuntu
 

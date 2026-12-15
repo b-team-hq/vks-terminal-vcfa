@@ -6,6 +6,7 @@ gossfile:
   start.yaml: {}
   shell.yaml: {}
   clis.yaml: {}
+  kubeconfig.yaml: {}
   scanners.yaml: {}
   licenses.yaml: {}
   git.yaml: {}

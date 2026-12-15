@@ -1,12 +1,13 @@
 // Calls to VCF Automation as the signed-in portal user: the CCI API for vSphere Namespaces and
-// each vSphere Namespace's Kubernetes API (through VCF Automation's proxy) for clusters, pods
-// and ConfigMaps. Every request carries the user's own portal token, so the user's own rights
-// apply; the plugin holds no other credential.
+// each vSphere Namespace's Kubernetes API (through VCF Automation's proxy) for clusters,
+// ClusterAddons, pods and ConfigMaps. Every request carries the user's own portal token, so the
+// user's own rights apply; the plugin holds no other credential.
 import { Injectable, inject } from '@angular/core';
 // Supplied by the portal at run time (shared, not bundled: see webpack.config.js).
 import { AuthTokenHolderService, SESSION_ORGANIZATION } from '@vcfa/container-hooks';
 import { filter, firstValueFrom, of, timeout } from 'rxjs';
 import type {
+  ClusterAddonObject,
   ClusterObject,
   DataObject,
   List,
@@ -333,6 +334,28 @@ export class Vcfa {
       );
     }
     return { imageRepository, addonVersion: data?.['addonVersion'] ?? '' };
+  }
+
+  /**
+   * The cluster's vks-terminal ClusterAddon (CLUSTER-vks-terminal), which VKS keeps on the
+   * Supervisor for each cluster an AddonInstall selects, or undefined if there is none. Users may
+   * not be allowed to read it (an ApiError with status 403).
+   */
+  async clusterAddon(
+    ns: VsphereNamespace,
+    cluster: string,
+  ): Promise<ClusterAddonObject | undefined> {
+    const path =
+      `${ns.endpoint}/apis/addons.kubernetes.vmware.com/v1alpha1/namespaces/${enc(ns.name)}` +
+      `/clusteraddons/${enc(`${cluster}-vks-terminal`)}`;
+    try {
+      return await this.get<ClusterAddonObject>(path);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) {
+        return undefined;
+      }
+      throw e;
+    }
   }
 
   /** The pods in a vSphere Namespace that match a label selector. */
