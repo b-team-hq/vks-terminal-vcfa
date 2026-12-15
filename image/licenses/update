@@ -23,6 +23,8 @@ imgpkg     carvel-dev/imgpkg                 carvel-dev/imgpkg
 istioctl   istio/istio/istioctl              istio/istio
 k9s        derailed/k9s                      derailed/k9s
 kctrl      carvel-dev/kapp-controller/kctrl  carvel-dev/kapp-controller
+kubectx    ahmetb/kubectx                    ahmetb/kubectx
+kubens     ahmetb/kubectx/kubens             ahmetb/kubectx
 kubectl    kubernetes/kubectl                kubernetes/kubernetes
 velero     velero-io/velero                  velero-io/velero
 yq         mikefarah/yq                      mikefarah/yq

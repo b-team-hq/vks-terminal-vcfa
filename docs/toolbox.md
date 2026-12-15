@@ -10,10 +10,11 @@ What a toolbox image holds, and why. To build or change the images, see
 | antctl, calicoctl, kubectl | Those of the cluster's Kubernetes version ([below](#which-versions)) |
 | argocd, imgpkg, kctrl | Latest release; [in place of the vcf CLI](#in-place-of-the-vcf-cli) |
 | cilium, cmctl, hubble, istioctl, velero | The CLIs for VKS's add-ons, for the newest version the VKS catalog offers |
-| helm, k9s, yq | Latest release |
+| helm, k9s, kubectx, kubens, yq | Latest release |
 | bash, coreutils, dtach, findutils, gawk, grep, jq, less, procps, sed, tar, vim-tiny, … | Ubuntu 24.04's, with every rebuild |
 
-Each CLI comes with its bash completion, where it can write one. [`toolbox-info`](#toolbox-info)
+Each CLI comes with its bash completion, where it can write one; kubectx and kubens cannot, so the
+image carries their project's. [`toolbox-info`](#toolbox-info)
 lists every CLI and its version.
 
 ## toolbox-info
@@ -63,6 +64,8 @@ clis:
     jq: 1.7.1
     k9s: 0.60.0
     kctrl: 0.61.2
+    kubectx: 0.11.0
+    kubens: 0.11.0
     vi: 9.1.0016
     vks-terminal-auth: 0.7.0
     yq: 4.54.3
@@ -133,7 +136,7 @@ velero 1.18, hubble 1.19, and the latest cilium-cli and cmctl (each supports a r
 A cluster running the catalog's Istio 1.28 gets istioctl 1.30 too, two minor versions newer; Istio's
 documentation says which istioctl versions a mesh supports.
 
-**The rest** (argocd, helm, imgpkg, k9s, kctrl, yq): the latest release.
+**The rest** (argocd, helm, imgpkg, k9s, kctrl, kubectx, kubens, yq): the latest release.
 
 ## The image's layers
 
@@ -141,7 +144,7 @@ documentation says which istioctl versions a mesh supports.
 | --- | --- | --- |
 | Operating system | Chiselled Ubuntu 24.04 ([below](#chiselled-ubuntu)), about 48 MB | Yes |
 | Toolbox files | `toolbox-start`, the login shell's setup, `/usr/share/doc/vks-terminal/THIRD-PARTY`, and in `/usr/local/share/vks-terminal` the CLI sets the image was built from | Yes |
-| Shared CLIs | argocd, cilium, cmctl, helm, hubble, imgpkg, istioctl, k9s, kctrl, velero, yq, each with its licence in `/usr/share/doc/<cli>` | Yes |
+| Shared CLIs | argocd, cilium, cmctl, helm, hubble, imgpkg, istioctl, k9s, kctrl, kubectx, kubens, velero, yq, each with its licence in `/usr/share/doc/<cli>` | Yes |
 | vks-terminal-auth | `/usr/local/bin/vks-terminal-auth`, and VKS Terminal's licence and notice and Go's licence in `/usr/share/doc/vks-terminal` (two layers) | Yes |
 | toolbox-info | `/usr/local/bin/toolbox-info` | Yes |
 | CLIs for one Kubernetes version | antctl, calicoctl, kubectl, each with its licence | No |
