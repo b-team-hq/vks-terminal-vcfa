@@ -13,9 +13,13 @@
 #   KUBERNETES   the Kubernetes minor versions (default: every set in clis/)
 #   AUTH_IMAGE   a vks-terminal-auth image to use instead of building ../auth, such as a release's,
 #                by digest
+#   JOBS         how many of the Containerfile's stages podman builds at once (default 1). The
+#                stages that do not need each other (os, clis, the Go programs) then build side by
+#                side; the layers are the same either way.
 
 REPOSITORY ?= vks-terminal
 KUBERNETES ?= $(sort $(notdir $(wildcard clis/[0-9]*)))
+JOBS ?= 1
 VERSION := $(shell cat ../VERSION)
 # Go, for toolbox-info, vks-terminal-kubeconfig and vks-terminal-shell: the image ../auth builds
 # with, pinned there.
@@ -41,8 +45,10 @@ auth:
 
 # --timestamp 0 dates every file in the image 1970, so that separate builds of the same sources (the
 # release builds each image in its own job) give the same layers, which the images then share.
+# Built one after another here, the images after the first take every stage but the last step from
+# the first one's build.
 $(BUILDS): $(AUTH)
-	podman build --platform linux/amd64 --timestamp 0 --build-arg AUTH_IMAGE=$(AUTH_IMAGE) \
+	podman build --platform linux/amd64 --timestamp 0 --jobs $(JOBS) --build-arg AUTH_IMAGE=$(AUTH_IMAGE) \
 	  --build-context auth-source=../auth \
 	  --build-arg GO_IMAGE=$(GO_IMAGE) --build-arg VERSION=$(VERSION) --build-arg KUBERNETES=$@ \
 	  -t $(REPOSITORY):$@-$(VERSION) .
