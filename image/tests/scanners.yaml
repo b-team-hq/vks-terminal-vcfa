@@ -9,3 +9,11 @@ file:
     exists: true
     contents:
       - " usr/bin/jq"
+  /var/lib/dpkg/status.d/git:
+    exists: true
+    contents:
+      - "Status: install ok installed"
+  /var/lib/dpkg/status.d/openssh-client.md5sums:
+    exists: true
+    contents:
+      - " usr/bin/ssh"

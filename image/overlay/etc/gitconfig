@@ -1,0 +1,11 @@
+# git's settings for every user of the VKS toolbox. A user's own ~/.gitconfig, or a repository's
+# settings, can change them.
+[credential]
+	# Passwords and tokens that git asks for are kept in memory for 15 minutes, by git's credential
+	# cache, and never written to /home/toolbox, which is on the node's disk. Do not use
+	# credential.helper store: it writes them there in plain text.
+	helper = cache --timeout=900
+[http]
+	# The CAs every CLI in the toolbox trusts: the image's public CAs and the toolbox CA, as
+	# toolbox-start writes them (SSL_CERT_FILE, which git does not read).
+	sslCAInfo = /var/lib/vks-terminal/ca-certificates.crt

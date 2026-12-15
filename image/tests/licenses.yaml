@@ -20,6 +20,10 @@ file:
       - "Apache License"
   /usr/share/doc/bash/copyright:
     exists: true
+  /usr/share/doc/git/copyright:
+    exists: true
+  /usr/share/doc/openssh-client/copyright:
+    exists: true
 command:
   # Every CLI in /usr/local/bin has its licence. vi and vim are vim-tiny, an Ubuntu package;
   # toolbox-info, vks-terminal-auth, vks-terminal-kubeconfig and vks-terminal-shell are VKS

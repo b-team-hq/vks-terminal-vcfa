@@ -9,3 +9,4 @@ gossfile:
   kubeconfig.yaml: {}
   scanners.yaml: {}
   licenses.yaml: {}
+  git.yaml: {}

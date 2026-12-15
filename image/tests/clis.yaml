@@ -66,3 +66,9 @@ command:
   vi:
     exec: vi --version
     exit-status: 0
+  git:
+    exec: git --version
+    exit-status: 0
+  ssh:
+    exec: ssh -V
+    exit-status: 0
