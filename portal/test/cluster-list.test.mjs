@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
+import { launch } from './portal.mjs';
 
 const ORIGIN = 'https://vcfa.test';
 const EP = '/proxy/k8s/namespaces/ns1';
@@ -41,8 +41,7 @@ before(async () => {
     },
   });
   app = bundle.outputFiles[0].text;
-  const executablePath = process.env.CHROME;
-  browser = await chromium.launch(executablePath ? { executablePath } : { channel: 'chrome' });
+  browser = await launch();
 });
 after(() => browser?.close());
 

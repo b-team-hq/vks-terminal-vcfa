@@ -98,6 +98,7 @@ environment.
    npm run format   # Prettier, 100 characters a line; inline templates stay as written
    npm run build
    npm test         # the page in Google Chrome ($CHROME for another Chromium), against a made-up pod
+   TRACE_DIR=/tmp/traces npm test   # also keeps a Playwright trace and screenshots of each test that fails
    ```
 
 3. [Install](#install-the-plugin) the zip on a test VCF Automation and try it.
