@@ -54,6 +54,9 @@ command:
   vks-terminal-auth:
     exec: vks-terminal-auth version
     exit-status: 0
+  vks-terminal-kubeconfig:
+    exec: vks-terminal-kubeconfig version
+    exit-status: 0
   vks-terminal-shell:
     exec: vks-terminal-shell --version
     exit-status: 0

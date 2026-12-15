@@ -34,7 +34,7 @@ command:
     exec: >-
       clis=$(toolbox-info -o json | jq -r '.clis[] | keys[]') || exit 1;
       for f in /usr/local/bin/*; do n=${f##*/};
-      case $n in vi|vim|toolbox-info|vks-terminal-shell) continue ;; esac;
+      case $n in vi|vim|toolbox-info|vks-terminal-kubeconfig|vks-terminal-shell) continue ;; esac;
       echo "$clis" | grep -qxF "$n" || { echo "not listed: $n"; exit 1; }; done
     exit-status: 0
   toolbox-info's YAML is the same document as its JSON:

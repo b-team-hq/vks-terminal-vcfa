@@ -62,6 +62,21 @@ jobs:
           echo "kubernetes=$(find image/clis -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -printf '%f\n' | sort -V |
             jq -Rcs 'split("\n") | map(select(. != ""))')" | tee -a "$GITHUB_OUTPUT"
 
+  # Before any build, and on every change: docs/toolbox.md is no part's, and a failure in "Changed
+  # parts" would skip every other job.
+  clis:
+    name: clis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every CLI has its test and its line in the guide, and fits its Kubernetes version
+        run: |
+          image/tests/check-clis
+          python3 image/tests/check_clis_test.py
+
   auth:
     name: auth
     needs: changes
@@ -206,6 +221,10 @@ jobs:
             grep -q 'End of the common part' <(common "$f")
             diff <(common "$f") <(common "../portal/${f/addon/plugin}")
           done
+      - name: Check the cluster's role bindings
+        run: |
+          shellcheck test-rbac
+          ./test-rbac
       - name: Render this version, the Supervisor's registration and the Supervisor Service
         run: |
           make render DOMAIN=example.com PULL=registry.example.com
@@ -312,7 +331,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [changes, auth, portal, image, addon, installers-windows]
+    needs: [changes, clis, auth, portal, image, addon, installers-windows]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
