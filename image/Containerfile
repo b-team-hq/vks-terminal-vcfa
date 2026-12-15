@@ -10,6 +10,7 @@
 #   toolbox-info  toolbox-info, built from toolbox-info/ with Go (GO_IMAGE)
 #   kubeconfig    vks-terminal-kubeconfig, built from vks-terminal-kubeconfig/ with Go (GO_IMAGE)
 #   shell         vks-terminal-shell, built from ../auth (build context auth-source) with Go (GO_IMAGE)
+#   files         vks-terminal-files, built the same way
 # The last stage, FROM scratch, stacks them. Every layer but the last (this Kubernetes version's CLIs)
 # is the same in every image, so a registry or a node stores it once.
 
@@ -63,6 +64,19 @@ RUN files=$(gofmt -l cmd/vks-terminal-shell internal/dtach); [ -z "$files" ] || 
     go vet ./cmd/vks-terminal-shell ./internal/dtach && go test -count=1 ./internal/dtach \
  && go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=${VERSION}" \
       -o /out/vks-terminal-shell ./cmd/vks-terminal-shell
+
+# vks-terminal-files, which writes the files a user uploads from the page into their home folder.
+# It is in ../auth's module too, and also links none of the code that handles credentials. Checked
+# and built as vks-terminal-shell is.
+FROM ${GO_IMAGE} AS files
+ARG VERSION
+ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local GOPROXY=off
+COPY --from=auth-source / /src/
+WORKDIR /src
+RUN files=$(gofmt -l cmd/vks-terminal-files internal/upload); [ -z "$files" ] || { echo "gofmt: format $files" >&2; exit 1; }; \
+    go vet ./cmd/vks-terminal-files ./internal/upload && go test -count=1 ./internal/upload \
+ && go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=${VERSION}" \
+      -o /out/vks-terminal-files ./cmd/vks-terminal-files
 
 # The operating system: a root filesystem (/rootfs) cut from Ubuntu 24.04 packages with Canonical's
 # Chisel, holding only the files of the slices listed below; no apt, no dpkg. Chisel reads the noble,
@@ -182,6 +196,7 @@ COPY --from=auth /vks-terminal-auth /usr/local/bin/vks-terminal-auth
 COPY --from=toolbox-info /out/toolbox-info /usr/local/bin/toolbox-info
 COPY --from=kubeconfig /out/vks-terminal-kubeconfig /usr/local/bin/vks-terminal-kubeconfig
 COPY --from=shell /out/vks-terminal-shell /usr/local/bin/vks-terminal-shell
+COPY --from=files /out/vks-terminal-files /usr/local/bin/vks-terminal-files
 # VKS Terminal's licence and notice, and Go's licence, from the vks-terminal-auth archive. The
 # overlay's /usr/share/doc/vks-terminal/THIRD-PARTY says where every part's licence is.
 COPY --from=auth /licenses/ /usr/share/doc/vks-terminal/

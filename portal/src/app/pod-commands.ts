@@ -26,6 +26,21 @@ const SHELL = '/usr/local/bin/vks-terminal-shell';
  */
 export const SHELL_CHECK_COMMAND = [SHELL, '--version'];
 
+/** The toolbox image's command for uploads (auth/cmd/vks-terminal-files). */
+const FILES = '/usr/local/bin/vks-terminal-files';
+
+/**
+ * What tells whether a toolbox can take uploads: vks-terminal-files prints "vks-terminal-files
+ * VERSION". A toolbox image from before it has none, and the exec fails.
+ */
+export const FILES_CHECK_COMMAND = [FILES, '--version'];
+
+/**
+ * The command that writes uploaded files into the user's home folder: `vks-terminal-files put`,
+ * which reads where and what from its standard input (uploadExec), never from its arguments.
+ */
+export const UPLOAD_COMMAND = [FILES, 'put'];
+
 /**
  * The command for the user's shell, ROWS by COLS characters. The shell runs under dtach, one per
  * user (SHELL, from shellName, names it), so it outlives the connection: connecting again returns

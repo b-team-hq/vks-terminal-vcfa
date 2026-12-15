@@ -103,6 +103,14 @@ container images.
   | Not applied | The RuntimeDefault seccomp profile: the pod accepted it, but nothing enforced it |
   | Not prevented | A program copied into the writable volumes still runs |
 
+- **Uploads add no access.** Upload files runs `vks-terminal-files put` as the user, through the
+  same exec the terminal uses, in a pod that passes the same check as before a session token; a
+  user who can type in the terminal could already paste a file in. It makes bringing in a program
+  easier, which the pod's lack of privileges bounds (above). It writes only in the home folder
+  (`os.Root`: no `..` or symlink escapes), as the pod's user, with mode 644, and never replaces a
+  file unless the user agrees. Nothing scans uploaded files. VCF Automation's audit of the exec
+  names the user and the command; the file names travel on standard input, not in it.
+
 ## What the image build checks
 
 | Download | Checked by |

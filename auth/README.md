@@ -4,8 +4,9 @@ The one program in a toolbox pod that handles the user's credentials. It lets ku
 act as the signed-in portal user, without an API token or an administrator kubeconfig. Go, standard
 library only.
 
-This module also holds [`vks-terminal-shell`](#vks-terminal-shell), which handles no credentials:
-the command that starts the user's shell. It is here because `release` shares its code for the
+This module also holds [`vks-terminal-shell`](#vks-terminal-shell) and
+[`vks-terminal-files`](#vks-terminal-files), which handle no credentials: the command that starts
+the user's shell, and the one that writes the files the user uploads. It is here because `release` shares its code for the
 shell ([`internal/dtach`](internal/dtach/)). It has VKS Terminal's version ([`../VERSION`](../VERSION)), and the toolbox images
 build it from this folder. [../docs/architecture.md](../docs/architecture.md#the-session-token) explains how it works.
 
@@ -68,6 +69,16 @@ error and 1 if it could not start the shell; otherwise it becomes dtach. `--vers
 version, which the page asks to tell whether a toolbox has it. The toolbox image builds it
 (`image/Containerfile`, stage `shell`); it is not in the vks-terminal-auth archive or image.
 
+## vks-terminal-files
+
+`vks-terminal-files put` writes the files a user uploads from the page (either flavor) into their
+home folder: a JSON header line, then the files' bytes, on standard input; a JSON line on standard
+output for each step ([the protocol](../docs/architecture.md#uploads)). It writes only through an
+`os.Root` on `$HOME`, checks that the upload fits (free space and the home folder's 2 GiB limit)
+before the first byte, and replaces a file only when the header says so. It exits 1 when it
+refuses or fails, 2 for a usage error. `--version` prints its version, which the page asks to tell
+whether a toolbox has it. The toolbox image builds it (`image/Containerfile`, stage `files`).
+
 ## Files it reads and writes
 
 | File | Default | Changed with |
@@ -84,6 +95,8 @@ version, which the page asks to tell whether a toolbox has it. The toolbox image
 | [`build/`](build/) | What `make` runs: `package`, which builds the archive in the Go container, and the image's `Containerfile` |
 | [`cmd/vks-terminal-auth/`](cmd/vks-terminal-auth/main.go) | The command: `main` |
 | [`cmd/vks-terminal-shell/`](cmd/vks-terminal-shell/main.go) | vks-terminal-shell's `main` |
+| [`cmd/vks-terminal-files/`](cmd/vks-terminal-files/main.go) | vks-terminal-files's `main` |
+| [`internal/upload/`](internal/upload/) | `vks-terminal-files put`, and its tests |
 | [`internal/dtach/`](internal/dtach/) | The user's shell under dtach: vks-terminal-shell, and whether the shell still runs, for `release`; its tests start real shells when dtach is there |
 | [`internal/cli/`](internal/cli/) | The commands, and their tests against fake servers |
 | [`internal/kubectl/`](internal/kubectl/) | What kubectl reads: the kubeconfig `setup` writes, and the ExecCredential `credential` prints |

@@ -127,6 +127,13 @@ out and delete toolbox**.)
 `toolbox-info` lists every tool and its version (`toolbox-info -o json` for scripts). Leaving the
 page keeps your shell running: open the terminal again to return to it.
 
+To put files from your computer into the toolbox, click **Upload files**, or drop files on the
+terminal, then choose a folder in your home folder (or leave it empty for the home folder itself)
+and click **Upload**. Files only, not folders; a file of the same name is replaced only if you
+say so. The home folder holds 2 GiB: an upload that does not fit is refused before anything is
+written. Uploaded files last as long as the toolbox, like everything in it; to keep work, push it
+with git. There is no download yet.
+
 ## Versions
 
 VKS Terminal has one version, in [VERSION](VERSION). Every part carries it: the portal plugin, the

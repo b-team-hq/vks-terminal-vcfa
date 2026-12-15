@@ -15,8 +15,8 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import type { Target } from './cluster-list.component';
-import { shellCommand, shellName } from './pod-commands';
-import { CloseInfo, ExecSession } from './pod-exec';
+import { UPLOAD_COMMAND, shellCommand, shellName } from './pod-commands';
+import { CloseInfo, ExecSession, UploadError, uploadExec } from './pod-exec';
 import { SessionTokenRelay, TOKEN_CHECK_MS, TOKEN_RENEW_MS } from './session-token';
 import { Progress, ToolboxPod } from './toolbox-pod';
 import { Vcfa, VsphereNamespace, message } from './vcfa';
@@ -53,6 +53,27 @@ function randomName(): string {
 /** Thrown to end a run that a newer run (or leaving the page) replaced. */
 class Superseded extends Error {}
 
+/** A size in bytes for people: 12 bytes, 3.4 KB, 5.6 MB, 1.2 GB. */
+export function sizeText(n: number): string {
+  const units = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let v = n;
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return i === 0 ? `${n} bytes` : `${v.toFixed(1)} ${units[i]}`;
+}
+
+/**
+ * The upload bar: files chosen or dropped, waiting for Upload (staged); on their way (sending);
+ * or what happened to the last upload (result).
+ */
+type UploadState =
+  | { kind: 'staged'; files: File[]; skipped: string }
+  | { kind: 'sending'; files: File[]; dir: string; sent: number; total: number }
+  | { kind: 'result'; ok: boolean; text: string };
+
 @Component({
   selector: 'vks-terminal-view',
   // xterm.js styles its own elements by class, so its stylesheet must not be scoped.
@@ -66,6 +87,10 @@ class Superseded extends Error {}
         <small>vSphere Namespace {{ target().ns.name }}, project {{ target().ns.project }}</small>
       </h3>
       <span class="vks-term-actions">
+        <input #picker type="file" multiple hidden (change)="picked(picker)" />
+        <button type="button" class="btn btn-sm btn-outline"
+          [disabled]="state() !== 'connected' || upload()?.kind === 'sending'"
+          [title]="uploadTitle" (click)="picker.click()">Upload files</button>
         <button type="button" class="btn btn-sm btn-outline"
           [disabled]="state() !== 'stopped' && state() !== 'failed'"
           (click)="start('open')">Reconnect</button>
@@ -97,6 +122,46 @@ class Superseded extends Error {}
         </div>
       </div>
     }
+    @if (upload(); as u) {
+      <div class="alert alert-sm vks-term-upload" role="status"
+        [class.alert-info]="u.kind !== 'result' || u.ok" [class.alert-danger]="u.kind === 'result' && !u.ok">
+        <div class="alert-items">
+          <div class="alert-item static">
+            @switch (u.kind) {
+              @case ('staged') {
+                <span class="alert-text">
+                  Upload {{ filesText(u.files) }} to ~/
+                  <input #dir type="text" class="vks-term-upload-dir" placeholder="(your home folder)"
+                    aria-label="Folder in your home folder" [value]="uploadDir"
+                    (input)="uploadDir = dir.value" (keydown.enter)="send()" />
+                  @if (u.skipped) { <br />{{ u.skipped }} }
+                </span>
+                <div class="alert-actions">
+                  <button type="button" class="btn alert-action" (click)="send()">Upload</button>
+                  <button type="button" class="btn alert-action" (click)="dismissUpload()">Cancel</button>
+                </div>
+              }
+              @case ('sending') {
+                <span class="alert-text">
+                  Uploading {{ filesText(u.files) }} to ~/{{ u.dir }}:
+                  {{ percent(u.sent, u.total) }}% ({{ size(u.sent) }} of {{ size(u.total) }})
+                  <progress [value]="u.sent" [max]="u.total || 1"></progress>
+                </span>
+                <div class="alert-actions">
+                  <button type="button" class="btn alert-action" (click)="cancelUpload()">Cancel</button>
+                </div>
+              }
+              @case ('result') {
+                <span class="alert-text">{{ u.text }}</span>
+                <div class="alert-actions">
+                  <button type="button" class="btn alert-action" (click)="dismissUpload()">Dismiss</button>
+                </div>
+              }
+            }
+          </div>
+        </div>
+      </div>
+    }
     @if (tokenNote()) {
       <div class="alert alert-sm alert-warning" role="alert">
         <div class="alert-items">
@@ -104,7 +169,9 @@ class Superseded extends Error {}
         </div>
       </div>
     }
-    <div #screen class="vks-term-screen"></div>
+    <div #screen class="vks-term-screen" [class.vks-term-drop]="dragging()"
+      (dragenter)="dragOver($event)" (dragover)="dragOver($event)"
+      (dragleave)="dragging.set(false)" (drop)="dropped($event)"></div>
   `,
 })
 export class TerminalViewComponent implements AfterViewInit, OnDestroy {
@@ -118,6 +185,17 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
     'in every tab. To sign out of VCF Automation itself, sign out of the portal';
   readonly recreateTitle =
     'Delete your toolbox pod and create it again with the current settings (files in it are lost)';
+  readonly uploadTitle =
+    'Put files from this computer into your toolbox (or drop them on the terminal). They stay ' +
+    'until the toolbox is removed or recreated';
+  /** The upload bar, if it shows. */
+  readonly upload = signal<UploadState | undefined>(undefined);
+  /** Files are being dragged over the terminal. */
+  readonly dragging = signal(false);
+  /** The folder for the next upload, relative to the home folder. */
+  uploadDir = '';
+  private uploadAbort?: AbortController;
+  readonly size = sizeText;
   /**
    * Why kubectl context portal:<vSphere Namespace> in the toolbox pod is not current, if it is not.
    */
@@ -199,6 +277,7 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.uploadAbort?.abort();
     this.forgetOnLeave();
     window.removeEventListener('pagehide', this.pageHidden);
     this.run++;
@@ -417,6 +496,9 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
       this.reconnects = 0;
       this.lastInput = Date.now();
     }
+    if (mode === 'recreate') {
+      this.uploadAbort?.abort();
+    }
     const run = this.newRun();
     this.status.set('');
     this.sessionToken.reset();
@@ -585,6 +667,162 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
     );
   }
 
+  filesText(files: File[]): string {
+    const total = files.reduce((n, f) => n + f.size, 0);
+    return files.length === 1
+      ? `${files[0].name} (${sizeText(total)})`
+      : `${files.length} files (${sizeText(total)})`;
+  }
+
+  percent(sent: number, total: number): number {
+    return total ? Math.floor((100 * sent) / total) : 100;
+  }
+
+  /** Files chosen with Upload files. */
+  picked(input: HTMLInputElement): void {
+    const files = Array.from(input.files ?? []);
+    input.value = ''; // the same file can be chosen again
+    this.stage(files, '');
+  }
+
+  dragOver(ev: DragEvent): void {
+    if (!ev.dataTransfer?.types.includes('Files')) {
+      return;
+    }
+    ev.preventDefault();
+    const ok = this.state() === 'connected' && this.upload()?.kind !== 'sending';
+    ev.dataTransfer.dropEffect = ok ? 'copy' : 'none';
+    this.dragging.set(ok);
+  }
+
+  /** Files dropped on the terminal: files only, as folders are not uploaded yet. */
+  dropped(ev: DragEvent): void {
+    ev.preventDefault();
+    this.dragging.set(false);
+    if (this.state() !== 'connected' || this.upload()?.kind === 'sending' || !ev.dataTransfer) {
+      return;
+    }
+    const files: File[] = [];
+    const folders: string[] = [];
+    const items = Array.from(ev.dataTransfer.items ?? []);
+    if (items.length) {
+      for (const item of items) {
+        if (item.kind !== 'file') {
+          continue;
+        }
+        const entry = item.webkitGetAsEntry?.();
+        const file = item.getAsFile();
+        if (entry?.isDirectory) {
+          folders.push(entry.name);
+        } else if (file) {
+          files.push(file);
+        }
+      }
+    } else {
+      files.push(...Array.from(ev.dataTransfer.files));
+    }
+    this.stage(
+      files,
+      folders.length
+        ? `Folders cannot be uploaded yet, so ${folders.join(', ')} was left out.`
+        : '',
+    );
+  }
+
+  private stage(files: File[], skipped: string): void {
+    if (!files.length) {
+      if (skipped) {
+        this.upload.set({ kind: 'result', ok: false, text: skipped });
+      }
+      return;
+    }
+    this.upload.set({ kind: 'staged', files, skipped });
+  }
+
+  dismissUpload(): void {
+    if (this.upload()?.kind !== 'sending') {
+      this.upload.set(undefined);
+    }
+  }
+
+  cancelUpload(): void {
+    this.uploadAbort?.abort();
+  }
+
+  /**
+   * Upload: sends the staged files to the toolbox pod's vks-terminal-files put, as the user, once
+   * the pod has passed the same check as before it gets the user's session token (so a pod someone
+   * else made gets no file). If a file of the same name is there, asks before replacing it.
+   */
+  async send(replace = false): Promise<void> {
+    const u = this.upload();
+    const pod = this.toolbox;
+    const l = this.link;
+    if (u?.kind !== 'staged' || !pod || !l || l.run !== this.run) {
+      return;
+    }
+    const { files } = u;
+    // vks-terminal-files takes ~/ and trailing slashes too; the bar shows the folder without them.
+    const dir = this.uploadDir.trim().replace(/^~\/?/, '').replace(/\/+$/, '');
+    const abort = new AbortController();
+    this.uploadAbort = abort;
+    const total = files.reduce((n, f) => n + f.size, 0);
+    this.upload.set({ kind: 'sending', files, dir, sent: 0, total });
+    const result = (ok: boolean, text: string) => this.upload.set({ kind: 'result', ok, text });
+    try {
+      await pod.verify();
+      if (!(await pod.canUpload())) {
+        result(
+          false,
+          'Your toolbox is from an earlier VKS Terminal version, which cannot take uploads. ' +
+            'Recreate toolbox to update it (its files and shell are lost).',
+        );
+        return;
+      }
+      const url = this.vcfa.execUrl(l.ns, l.name, UPLOAD_COMMAND, { tty: false });
+      const header = { dir, replace, files: files.map((f) => ({ name: f.name, size: f.size })) };
+      const answer = await uploadExec(
+        url,
+        header,
+        files,
+        (sent, all) => {
+          // An upload is use: the terminal does not count as idle while one runs.
+          this.lastInput = Date.now();
+          this.upload.set({ kind: 'sending', files, dir, sent: Math.max(0, sent), total: all });
+        },
+        abort.signal,
+      );
+      const saved = answer.saved ?? [];
+      result(true, `Uploaded to your toolbox: ${saved.map((s) => '~/' + s).join(', ')}.`);
+    } catch (e) {
+      const a = e instanceof UploadError ? e.answer : { error: message(e) };
+      if (a.code === 'exists' && !replace) {
+        const names = (a.exists ?? []).map((s) => '~/' + s).join(', ');
+        if (
+          confirm(
+            `${names} already ${a.exists?.length === 1 ? 'exists' : 'exist'} in your toolbox. Replace?`,
+          )
+        ) {
+          this.upload.set({ kind: 'staged', files, skipped: '' });
+          return this.send(true);
+        }
+        result(
+          false,
+          `Nothing uploaded: ${names} already ${a.exists?.length === 1 ? 'exists' : 'exist'}.`,
+        );
+        return;
+      }
+      const saved = a.saved?.length
+        ? ` ${a.saved.map((s) => '~/' + s).join(', ')} ${a.saved.length === 1 ? 'was' : 'were'} uploaded before it stopped.`
+        : '';
+      result(false, `Upload failed: ${a.error || 'unknown error'}.${saved}`);
+    } finally {
+      if (this.uploadAbort === abort) {
+        this.uploadAbort = undefined;
+      }
+    }
+  }
+
   /**
    * Remove toolbox, the one way to end a toolbox by hand: has the pod forget the portal session
    * (best effort, so that a pod slow to go holds none), then deletes the pod and its ConfigMap, with
@@ -610,6 +848,7 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
       return;
     }
     const l = this.link;
+    this.uploadAbort?.abort();
     const run = this.newRun();
     try {
       if (l && this.held()) {

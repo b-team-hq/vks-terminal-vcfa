@@ -126,7 +126,7 @@ environment.
 | `src/app/kubernetes-objects.ts` | The parts of the Kubernetes objects the page reads |
 | `src/app/plugin-settings.ts` | The settings `install-plugin` adds (`assets/config.json`) |
 | `src/app/pod-commands.ts` | The commands the page runs in the pod: the user's shell (`vks-terminal-shell`, or the script for toolboxes without it), and `vks-terminal-auth`'s `token`, `forget` and `release` |
-| `src/app/pod-exec.ts` | The exec websocket protocol: a shell in a terminal, or a command without one |
+| `src/app/pod-exec.ts` | The exec websocket protocol: a shell in a terminal, a command without one, or an upload to `vks-terminal-files put` |
 | `src/app/session-token.ts` | Passes the user's session token to the pod, and has the pod forget it |
 | `src/app/terminal-view.component.ts`, `.css` | The terminal (xterm.js), its buttons, reconnecting and resizing |
 | `src/app/toolbox-objects.ts` | What a toolbox pod is: its name, image, labels, pod and ConfigMap objects, and its state |

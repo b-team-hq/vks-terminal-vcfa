@@ -66,6 +66,7 @@ async function portal(
     app = 'dev',
     old = false,
     shellHelper = true,
+    filesHelper = true,
     addon = {},
   } = {},
 ) {
@@ -89,6 +90,12 @@ async function portal(
     shellRuns: false,
     /** What to answer COMMAND with instead: a function of nothing that may wait. */
     instead: {},
+    /** The files in the pod's home folder, by path: what uploads wrote. */
+    files: {},
+    /** The header of each upload, in order. */
+    uploads: [],
+    /** The free room the pod's vks-terminal-files put says it has. */
+    free: 1 << 30,
   };
   const cluster = {
     metadata: { name: 'c1', uid: 'u1' },
@@ -194,6 +201,62 @@ async function portal(
       }
       ws.send(frame(1, 'vks-terminal-shell 9.9.9\n'));
       return end(success);
+    }
+    if (command[0] === '/usr/local/bin/vks-terminal-files') {
+      // vks-terminal-files as auth/internal/upload has it: a header line, then the bytes.
+      if (command[1] === '--version') {
+        if (!filesHelper) {
+          return end(
+            failure('exec: "/usr/local/bin/vks-terminal-files": no such file or directory'),
+          );
+        }
+        ws.send(frame(1, 'vks-terminal-files 9.9.9\n'));
+        return end(success);
+      }
+      let input = Buffer.alloc(0);
+      let header;
+      const answer = (a) => ws.send(frame(1, JSON.stringify(a) + '\n'));
+      ws.onMessage((m) => {
+        input = Buffer.concat([input, m.subarray(1)]);
+        if (!header) {
+          const nl = input.indexOf(10);
+          if (nl < 0) {
+            return;
+          }
+          header = JSON.parse(input.subarray(0, nl).toString());
+          input = input.subarray(nl + 1);
+          s.uploads.push(header);
+          const paths = header.files.map((f) => (header.dir ? `${header.dir}/` : '') + f.name);
+          const exists = paths.filter((p) => p in s.files);
+          const need = header.files.reduce((n, f) => n + f.size, 0);
+          if (exists.length && !header.replace) {
+            answer({ error: `${exists.join(', ')} already exists`, code: 'exists', exists });
+            return end(failure('command terminated with non-zero exit code'));
+          }
+          if (need > s.free) {
+            answer({
+              error: 'the upload needs more room than your home folder has',
+              code: 'space',
+            });
+            return end(failure('command terminated with non-zero exit code'));
+          }
+          answer({ ready: true });
+        }
+        const need = header.files.reduce((n, f) => n + f.size, 0);
+        if (input.length >= need) {
+          let at = 0;
+          const saved = [];
+          for (const f of header.files) {
+            const p = (header.dir ? `${header.dir}/` : '') + f.name;
+            s.files[p] = input.subarray(at, at + f.size);
+            at += f.size;
+            saved.push(p);
+          }
+          answer({ done: true, saved });
+          end(success);
+        }
+      });
+      return;
     }
     if (command[0] === 'sh' || command[0] === '/usr/local/bin/vks-terminal-shell') {
       // The shell, as shellCommand has it: connecting ends the earlier connection to it.
@@ -535,4 +598,94 @@ test('a toolbox that ended unused shows so in the list, and opening makes a new 
   assert.notEqual(s.pod, ended);
   assert.ok(s.ran.includes('delete pod'));
   assert.match(await shown(page), /ended by itself after it went unused/);
+});
+
+/** Chooses FILES ({name, buffer}) with Upload files, into folder DIR. */
+async function choose(page, files, dir = '') {
+  await page
+    .locator('input[type=file]')
+    .setInputFiles(
+      files.map((f) => ({ name: f.name, mimeType: 'application/octet-stream', buffer: f.buffer })),
+    );
+  if (dir) {
+    await page.getByLabel('Folder in your home folder').fill(dir);
+  }
+  await button(page, 'Upload').click();
+}
+const status = (page, text) => page.getByRole('status').filter({ hasText: text }).first().waitFor();
+
+test('Upload files puts files in the home folder, a large one in pieces', async (t) => {
+  const s = await portal(t);
+  const page = await s.open();
+  const big = Buffer.alloc(3 * 1024 * 1024 + 7, 'x');
+  big.write('end', big.length - 3);
+  await choose(
+    page,
+    [
+      { name: 'a.txt', buffer: Buffer.from('hello') },
+      { name: 'big.bin', buffer: big },
+    ],
+    '~/notes/',
+  );
+  await status(page, 'Uploaded to your toolbox: ~/notes/a.txt, ~/notes/big.bin.');
+  assert.deepEqual(s.uploads, [
+    {
+      dir: 'notes',
+      replace: false,
+      files: [
+        { name: 'a.txt', size: 5 },
+        { name: 'big.bin', size: big.length },
+      ],
+    },
+  ]);
+  assert.equal(s.files['notes/a.txt'].toString(), 'hello');
+  assert.ok(s.files['notes/big.bin'].equals(big));
+  // Nothing went over the terminal's connection.
+  assert.equal(s.shells[0].typed, '');
+});
+
+test('an upload that would replace a file asks first', async (t) => {
+  const s = await portal(t);
+  const page = await s.open();
+  s.files['a.txt'] = Buffer.from('old');
+  await choose(page, [{ name: 'a.txt', buffer: Buffer.from('new') }]);
+  // The test's dialogs are accepted: Replace.
+  await status(page, 'Uploaded to your toolbox: ~/a.txt.');
+  assert.deepEqual(
+    s.uploads.map((u) => u.replace),
+    [false, true],
+  );
+  assert.equal(s.files['a.txt'].toString(), 'new');
+});
+
+test('an upload that does not fit, or a toolbox without uploads, says so', async (t) => {
+  const s = await portal(t);
+  const page = await s.open();
+  s.free = 2;
+  await choose(page, [{ name: 'a.txt', buffer: Buffer.from('hello') }]);
+  await status(page, 'Upload failed: the upload needs more room than your home folder has.');
+  assert.deepEqual(s.files, {});
+
+  const old = await portal(t, { filesHelper: false });
+  const page2 = await old.open();
+  await choose(page2, [{ name: 'a.txt', buffer: Buffer.from('hello') }]);
+  await status(page2, 'cannot take uploads. Recreate toolbox to update it');
+  assert.deepEqual(old.uploads, []);
+});
+
+test('files dropped on the terminal are staged for upload', async (t) => {
+  const s = await portal(t);
+  const page = await s.open();
+  const dt = await page.evaluateHandle(() => {
+    const d = new DataTransfer();
+    d.items.add(new File(['dropped'], 'd.txt'));
+    return d;
+  });
+  const screen = page.locator('.vks-term-screen');
+  await screen.dispatchEvent('dragover', { dataTransfer: dt });
+  await screen.dispatchEvent('drop', { dataTransfer: dt });
+  await status(page, 'Upload d.txt (7 bytes) to ~/');
+  await button(page, 'Upload').click();
+  await status(page, 'Uploaded to your toolbox: ~/d.txt.');
+  assert.equal(s.files['d.txt'].toString(), 'dropped');
 });

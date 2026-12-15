@@ -1,0 +1,26 @@
+# vks-terminal-files put, as the page runs it: a header line, then the files' bytes, on standard
+# input. It writes only in the home folder, and replaces nothing unless asked.
+command:
+  vks-terminal-files put writes an upload into the home folder:
+    exec: >-
+      bash -c 'printf "%s\n%s" "{\"dir\":\"goss-upload\",\"files\":[{\"name\":\"a.txt\",\"size\":5}]}" hello
+      | vks-terminal-files put && [ "$(cat ~/goss-upload/a.txt)" = hello ]'
+    exit-status: 0
+    stdout:
+      - '{"ready":true}'
+      - '{"done":true,"saved":["goss-upload/a.txt"]}'
+  vks-terminal-files put replaces nothing unless asked:
+    exec: >-
+      bash -c 'mkdir -p ~/goss-keep && echo old > ~/goss-keep/b &&
+      printf "%s\n%s" "{\"dir\":\"goss-keep\",\"files\":[{\"name\":\"b\",\"size\":3}]}" new
+      | vks-terminal-files put; [ "$(cat ~/goss-keep/b)" = old ]'
+    exit-status: 0
+    stdout:
+      - '"code":"exists"'
+  vks-terminal-files put writes nowhere but the home folder:
+    exec: >-
+      bash -c 'printf "%s\n%s" "{\"dir\":\"/tmp\",\"files\":[{\"name\":\"c\",\"size\":1}]}" x
+      | vks-terminal-files put; [ ! -e /tmp/c ]'
+    exit-status: 0
+    stdout:
+      - '"code":"name"'

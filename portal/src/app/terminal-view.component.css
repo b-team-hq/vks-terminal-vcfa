@@ -25,3 +25,17 @@
   background: #000;
   border-radius: 3px;
 }
+/* Files dragged over the terminal: it takes them. */
+.vks-term-screen.vks-term-drop {
+  outline: 3px dashed var(--cds-alias-status-info, #0072a3);
+  outline-offset: -3px;
+}
+.vks-term-upload-dir {
+  width: 16rem;
+  margin: 0 0.25rem;
+}
+.vks-term-upload progress {
+  vertical-align: middle;
+  margin-left: 0.5rem;
+  width: 12rem;
+}

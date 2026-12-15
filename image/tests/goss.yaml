@@ -10,3 +10,4 @@ gossfile:
   scanners.yaml: {}
   licenses.yaml: {}
   git.yaml: {}
+  files.yaml: {}
