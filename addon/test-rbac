@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Checks what cluster/ renders for rbac.bindings: one binding per cluster role and place, the groups
+# as subjects exactly as written, each once, the refusals, and the kapp rule that deletes bindings
+# only after the others are in place. Needs ytt and jq. Run from addon/: ./test-rbac
+set -euo pipefail
+
+YTT=${YTT:-ytt}
+failures=0
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+
+# render NAME: renders cluster/ with the values on stdin (YAML under rbac.bindings) into $dir/NAME.json,
+# one JSON document per line.
+render() {
+  { printf '#@data/values\n---\nrbac:\n  bindings:\n'; sed 's/^/    /'; } > "$dir/$1.yaml"
+  "$YTT" -f cluster/ -f "$dir/$1.yaml" -o json | jq -c 'if type == "array" then .[] else . end' > "$dir/$1.json"
+}
+
+# check NAME JQ: passes if jq expression JQ, over all of NAME's documents as one array, is true.
+check() {
+  if jq -se "$2" "$dir/$1.json" > /dev/null; then
+    echo "ok   $1: $2"
+  else
+    echo "FAIL $1: $2"; jq -s . "$dir/$1.json"; failures=$((failures + 1))
+  fi
+}
+
+# refused NAME MESSAGE: passes if the values on stdin fail to render with MESSAGE.
+refused() {
+  { printf '#@data/values\n---\nrbac:\n  bindings:\n'; sed 's/^/    /'; } > "$dir/$1.yaml"
+  if out=$("$YTT" -f cluster/ -f "$dir/$1.yaml" 2>&1); then
+    echo "FAIL $1: rendered, should be refused"; failures=$((failures + 1))
+  elif grep -qF "$2" <<< "$out"; then
+    echo "ok   $1: refused ($2)"
+  else
+    echo "FAIL $1: refused without '$2':"; echo "$out"; failures=$((failures + 1))
+  fi
+}
+
+bindings='map(select(.kind == "ClusterRoleBinding" or .kind == "RoleBinding"))'
+# No two resources of one kind share a namespace and name.
+unique='map([.kind, .metadata.namespace // "", .metadata.name]) | (length == (unique | length))'
+
+# Groups that the old naming (/ and % replaced by -) collapsed into one name stay apart.
+render collide <<'EOF'
+- {group: team/a, clusterRole: edit}
+- {group: team-a, clusterRole: edit}
+- {group: team%a, clusterRole: edit}
+EOF
+check collide "$bindings | length == 1"
+check collide "$bindings | .[0] | .kind == \"ClusterRoleBinding\" and .metadata.name == \"vks-terminal:edit\" and .roleRef.name == \"edit\""
+check collide "$bindings | .[0].subjects | map(.name) == [\"team/a\", \"team-a\", \"team%a\"]"
+check collide "$bindings | .[0].subjects | all(.kind == \"Group\" and .apiGroup == \"rbac.authorization.k8s.io\")"
+
+# The same entry twice is one subject.
+render duplicate <<'EOF'
+- {group: ops, clusterRole: view}
+- {group: dev, clusterRole: view}
+- {group: ops, clusterRole: view}
+EOF
+check duplicate "$bindings | length == 1 and (.[0].subjects | map(.name) == [\"ops\", \"dev\"])"
+
+# A role in the whole cluster and in namespaces: one ClusterRoleBinding, and one RoleBinding per
+# namespace, each with only its own groups. Different roles get different bindings.
+render places <<'EOF'
+- {group: ops, clusterRole: view}
+- {group: app-a, clusterRole: view, namespace: a}
+- {group: app-b, clusterRole: view, namespace: b}
+- {group: app-b2, clusterRole: view, namespace: b}
+- {group: ops, clusterRole: edit, namespace: a}
+- {group: admins, clusterRole: cluster-admin}
+EOF
+check places "$bindings | length == 5"
+check places "$unique"
+check places "$bindings | map(select(.kind == \"ClusterRoleBinding\")) | map([.metadata.name, (.subjects | map(.name))]) == [[\"vks-terminal:view\", [\"ops\"]], [\"vks-terminal:cluster-admin\", [\"admins\"]]]"
+check places "$bindings | map(select(.kind == \"RoleBinding\")) | map([.metadata.namespace, .metadata.name, .roleRef.name, (.subjects | map(.name))]) == [[\"a\", \"vks-terminal:view\", \"view\", [\"app-a\"]], [\"b\", \"vks-terminal:view\", \"view\", [\"app-b\", \"app-b2\"]], [\"a\", \"vks-terminal:edit\", \"edit\", [\"ops\"]]]"
+check places "$bindings | all(.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"vks-terminal-addon\")"
+
+# kapp deletes the add-on's bindings only after it has created or updated the others.
+check places 'map(select(.kind == "Config")) | length == 1 and (.[0].changeRuleBindings[0].rules == ["delete after upserting vks-terminal.vmware.com/bindings"]) and (.[0].changeGroupBindings[0].name == "vks-terminal.vmware.com/bindings") and ([.[0].changeGroupBindings[0], .[0].changeRuleBindings[0]] | all(.resourceMatchers | map(.apiGroupKindMatcher.kind) | sort == ["ClusterRoleBinding", "RoleBinding"]))'
+
+# Without entries, nothing but kapp's configuration.
+render empty <<< '[]'
+check empty "$bindings | length == 0"
+
+refused system-group 'one of Kubernetes'"'"' own groups' <<'EOF'
+- {group: system:authenticated, clusterRole: view}
+EOF
+refused no-group 'every entry needs a group and a clusterRole' <<'EOF'
+- {clusterRole: view}
+EOF
+refused no-role 'every entry needs a group and a clusterRole' <<'EOF'
+- {group: ops}
+EOF
+
+if [ "$failures" -gt 0 ]; then echo "$failures failed"; exit 1; fi
+echo "all passed"

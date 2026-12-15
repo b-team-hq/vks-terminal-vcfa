@@ -1,0 +1,19 @@
+#! kapp configuration for the cluster's bindings, not a resource: kapp reads it and deploys nothing
+#! for it.
+#!
+#! kapp deletes a binding that the values no longer make, such as an older version's binding after an
+#! upgrade that names bindings differently. These rules make it delete a binding only once every
+#! binding it creates or updates in the same deploy is in place, so a group that keeps its role in the
+#! new bindings never goes without it in between. They match every binding of the add-on (kapp only
+#! ever deletes its own), including ones an older version made that the values no longer make.
+#@ matchers = [
+#@   {"apiGroupKindMatcher": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRoleBinding"}},
+#@   {"apiGroupKindMatcher": {"apiGroup": "rbac.authorization.k8s.io", "kind": "RoleBinding"}}]
+apiVersion: kapp.k14s.io/v1alpha1
+kind: Config
+changeGroupBindings:
+- name: vks-terminal.vmware.com/bindings
+  resourceMatchers: #@ matchers
+changeRuleBindings:
+- rules: ["delete after upserting vks-terminal.vmware.com/bindings"]
+  resourceMatchers: #@ matchers
