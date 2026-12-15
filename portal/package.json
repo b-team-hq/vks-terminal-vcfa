@@ -9,7 +9,8 @@
   },
   "scripts": {
     "build": "ng build --configuration production && node zip.mjs",
-    "format": "prettier --write src zip.mjs webpack.config.js"
+    "format": "prettier --write src test zip.mjs webpack.config.js",
+    "test": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {
     "@angular/common": "21.2.27",
@@ -32,7 +33,9 @@
     "@angular/cli": "21.2.14",
     "@angular/compiler-cli": "21.2.27",
     "adm-zip": "0.6.1",
+    "esbuild": "0.27.3",
     "ngx-build-plus": "20.0.0",
+    "playwright-core": "1.66.0",
     "prettier": "3.10.2",
     "typescript": "5.9.3"
   }

@@ -3,12 +3,29 @@ package cli
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 )
 
 // maxLine is the longest token line taken: far longer than a portal session token.
 const maxLine = 64 << 10
+
+// release has the toolbox forget the portal session of a terminal whose shell ended, and prints
+// whether it did: "kept" if the shell still runs, or another browser tab
+// has saved a token since.
+func (e *Env) release(stdout io.Writer) error {
+	kept, err := e.state.Release(e.attachment, e.shell)
+	if err != nil {
+		return err
+	}
+	if kept {
+		fmt.Fprintln(stdout, "kept")
+	} else {
+		fmt.Fprintln(stdout, "removed")
+	}
+	return nil
+}
 
 // token reads the portal session token, one line, from r and keeps it in the state directory. The
 // token is never printed or passed as an argument.
@@ -29,5 +46,5 @@ func (e *Env) token(r io.Reader) error {
 			return errors.New("the token on standard input has characters a token cannot have")
 		}
 	}
-	return e.state.SaveToken(token)
+	return e.state.SaveToken(token, e.attachment)
 }

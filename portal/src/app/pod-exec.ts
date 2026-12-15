@@ -55,11 +55,12 @@ function statusText(payload: Uint8Array): string {
 
 /**
  * Runs a command over an exec websocket without a terminal (see SessionTokenRelay): sends INPUT on
- * its standard input once the connection opens, and resolves when the command reports success,
+ * its standard input once the connection opens, and resolves, to what the command printed, when it
+ * reports success,
  * or rejects with the last line it printed (or the reason it gave). Standard input is never
  * closed (v4.channel.k8s.io has no way to), so the command must read only what it needs.
  */
-export function runExec(url: string, input: string, timeoutMs = 30_000): Promise<void> {
+export function runExec(url: string, input: string, timeoutMs = 30_000): Promise<string> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url, ['v4.channel.k8s.io']);
     ws.binaryType = 'arraybuffer';
@@ -74,7 +75,7 @@ export function runExec(url: string, input: string, timeoutMs = 30_000): Promise
         if (error) {
           reject(error);
         } else {
-          resolve();
+          resolve(output);
         }
       }
     };
