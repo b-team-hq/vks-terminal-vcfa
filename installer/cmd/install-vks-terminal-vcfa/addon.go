@@ -1,0 +1,638 @@
+// © Broadcom. All Rights Reserved.
+// The term "Broadcom" refers to Broadcom Inc. and/or its subsidiaries.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/b-team-hq/vks-terminal-vcfa/installer/internal/doc"
+	"github.com/b-team-hq/vks-terminal-vcfa/installer/internal/trust"
+)
+
+// addon puts VKS Terminal's add-on on a Supervisor, as a vSphere administrator, one of two ways. A
+// Supervisor has one or the other, never both:
+//
+//	--every-cluster  (the default) the VKS Terminal Supervisor Service, which turns the add-on on
+//	                 for every VKS cluster, except one labelled vks-terminal=disabled
+//	--per-namespace  the add-on's registration only; each vSphere Namespace then turns it on for
+//	                 its clusters labelled vks-terminal=enabled, with an AddonInstall (--enable)
+//
+// It reads the Supervisor first, and changes nothing if the Supervisor has the other way.
+const addonUsage = `usage: install-vks-terminal-vcfa addon [options] [--every-cluster]
+       install-vks-terminal-vcfa addon [options] --per-namespace [--enable NAMESPACE]...
+       install-vks-terminal-vcfa addon [options] --status | --remove
+
+  --every-cluster       the VKS Terminal Supervisor Service: the add-on on every VKS cluster,
+                        except one labelled vks-terminal=disabled (the default)
+  --per-namespace       the add-on's registration only: vSphere Namespaces turn it on
+  --enable NAMESPACE    with --per-namespace, turn it on in this vSphere Namespace, for its
+                        clusters labelled vks-terminal=enabled (repeatable)
+  --status              show which way each Supervisor has
+  --remove              take whichever way the Supervisor has off it
+
+  --vcenter HOST        vCenter, e.g. vcenter.example.com (default: asked)
+  --user USER           vSphere user (default: VSPHERE_USER, or asked); the password is
+                        VSPHERE_PASSWORD, or asked
+  --supervisor NAME     the Supervisor, if vCenter has more than one (default: asked)
+  --ca FILE             the PEM CA that signs vCenter's certificate (default: this machine's CAs,
+                        or vCenter's own root CA once you have checked its fingerprint)
+  --resolve HOST:443:IP connect to IP for HOST, for a name this machine cannot resolve
+  --files DIR           supervisor-service.yaml or addonrepository.yaml from DIR (default: this
+                        release's, checked against its SHA256SUMS)
+  --registry REGISTRY   a private registry with a copy of this release (see docs/air-gap.md), such
+                        as registry.example.com: the Supervisor and the clusters fetch the add-on
+                        catalog from REGISTRY/<path> instead of ghcr.io/<owner>/<path>
+  --yes                 answer yes to every question, except whether to trust a CA
+`
+
+const (
+	management = "/api/vcenter/namespace-management"
+	addons     = "/apis/addons.kubernetes.vmware.com/v1alpha1"
+	public     = "vmware-system-vks-public"
+)
+
+var (
+	hostName      = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?$`)
+	namespaceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	ghcr          = regexp.MustCompile(`ghcr[.]io/[a-z0-9]([-a-z0-9]*[a-z0-9])?/`)
+)
+
+// addonOptions is what addon's command line asks for.
+type addonOptions struct {
+	mode string // every-cluster, per-namespace, status or remove
+
+	vcenter, supervisor, user string
+	ca, files, registry       string
+	resolves, enables         []string
+	yes                       bool
+
+	// cas is the certificates in the file --ca names.
+	cas []*x509.Certificate
+}
+
+// parseAddon reads addon's command line. Its error is errHelp, errUsage, or what is wrong with it.
+func parseAddon(args []string) (*addonOptions, error) {
+	o := &addonOptions{user: os.Getenv("VSPHERE_USER")}
+	for i := 0; i < len(args); i++ {
+		var into *string
+		switch name := args[i]; name {
+		case "--vcenter":
+			into = &o.vcenter
+		case "--supervisor":
+			into = &o.supervisor
+		case "--user":
+			into = &o.user
+		case "--ca":
+			into = &o.ca
+		case "--files":
+			into = &o.files
+		case "--registry":
+			into = &o.registry
+		case "--resolve", "--enable":
+			v, err := value(args, &i)
+			if err != nil {
+				return nil, err
+			}
+			if name == "--resolve" {
+				o.resolves = append(o.resolves, v)
+			} else {
+				o.enables = append(o.enables, v)
+			}
+		case "--every-cluster", "--per-namespace", "--status", "--remove":
+			if mode := strings.TrimPrefix(name, "--"); o.mode == "" || o.mode == mode {
+				o.mode = mode
+			} else {
+				return nil, errors.New("one of --every-cluster, --per-namespace, --status, --remove")
+			}
+		case "--yes":
+			o.yes = true
+		case "-h", "--help":
+			return nil, errHelp
+		default:
+			return nil, errUsage
+		}
+		if into != nil {
+			v, err := value(args, &i)
+			if err != nil {
+				return nil, err
+			}
+			*into = v
+		}
+	}
+	o.files = strings.TrimSuffix(o.files, "/")
+	o.registry = strings.TrimSuffix(o.registry, "/")
+	return o, nil
+}
+
+// addon is one run of it.
+type addon struct {
+	*tool
+	o        *addonOptions
+	password string
+
+	// The file to install, by its name: supervisor-service.yaml or addonrepository.yaml.
+	fileName string
+	file     []byte
+
+	// vCenter: what verifies it, the client that does, and the session in it.
+	vcTrust *tls.Config
+	vc      *http.Client
+	session string
+
+	// The Supervisor at hand: its address, the client that verifies it, the session in it, and
+	// what it has of either way.
+	sv       string
+	svc      *http.Client
+	token    string
+	service  *service // the Supervisor Service (every cluster); nil if it has none
+	regs     []string // the add-on's AddonRepositories in vmware-system-vks-public (per vSphere Namespace)
+	aris     []string // their AddonRepositoryInstalls
+	installs []string // the add-on's AddonInstalls outside the service's own namespace, as NAMESPACE/NAME
+	removed  bool     // whether --remove has taken something off already
+}
+
+// supervisor is a Supervisor of vCenter's.
+type supervisor struct{ id, name string }
+
+// service is VKS Terminal's Supervisor Service on a Supervisor: its name, its version there and its
+// state. What vCenter does not say is "-".
+type service struct{ name, version, status string }
+
+func (s *service) String() string { return s.name + " " + s.version + " " + s.status }
+
+// run does what was asked.
+func (a *addon) run(ctx context.Context) error {
+	a.con.Yes = a.o.yes
+	if err := a.check(); err != nil {
+		return err
+	}
+	if err := a.load(ctx); err != nil {
+		return err
+	}
+	if err := a.trustVCenter(ctx); err != nil {
+		return err
+	}
+	if err := a.login(ctx); err != nil {
+		return err
+	}
+	chosen, err := a.supervisors(ctx)
+	if err != nil {
+		return err
+	}
+	// Each Supervisor in turn: the one chosen, or every one for --status.
+	for _, s := range chosen {
+		if err := a.connect(ctx, s); err != nil {
+			return err
+		}
+		if err := a.look(ctx, s); err != nil {
+			return err
+		}
+		switch a.o.mode {
+		case "status":
+			a.status(s)
+		case "every-cluster":
+			err = a.everyCluster(ctx, s)
+		case "per-namespace":
+			err = a.perNamespace(ctx, s)
+		case "remove":
+			err = a.remove(ctx, s)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// end ends the vCenter session, if the run has one.
+func (a *addon) end(bool) {
+	if a.session == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeTime)
+	defer cancel()
+	call(ctx, a.vc, http.MethodDelete, "https://"+a.o.vcenter+"/api/session", map[string]string{"vmware-api-session-id": a.session}, nil)
+	a.session = ""
+}
+
+// check completes the options, asking for vCenter and the user if they were not given, and
+// refuses what cannot work, before anything connects.
+func (a *addon) check() error {
+	o := a.o
+	for _, r := range o.resolves {
+		if err := a.dialer.Resolve(r); err != nil {
+			return err
+		}
+	}
+	if o.vcenter == "" {
+		var err error
+		if o.vcenter, err = a.con.AskFor("vCenter's address (e.g. vcenter.example.com)", "pass --vcenter HOST"); err != nil {
+			return err
+		}
+	}
+	o.vcenter = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, o.vcenter)
+	o.vcenter = strings.TrimSuffix(strings.TrimPrefix(o.vcenter, "https://"), "/")
+	if !hostName.MatchString(o.vcenter) {
+		return errors.New("vCenter's address must be a host name, e.g. vcenter.example.com")
+	}
+	if o.mode == "" {
+		o.mode = "every-cluster"
+		if len(o.enables) == 0 {
+			a.con.Info("Installing the add-on for every cluster, the quickstart's way (--per-namespace is the other way; --help lists every option)")
+		}
+	}
+	if len(o.enables) > 0 && o.mode != "per-namespace" {
+		return errors.New("--enable goes with --per-namespace")
+	}
+	for _, ns := range o.enables {
+		if !namespaceName.MatchString(ns) {
+			return fmt.Errorf("not a vSphere Namespace name: %s", ns)
+		}
+	}
+	if o.ca != "" {
+		var err error
+		if o.cas, err = certificates(o.ca); err != nil {
+			return err
+		}
+	}
+	if o.registry != "" && !registryName.MatchString(o.registry) {
+		return errors.New("--registry must look like registry.example.com[:port][/path], in lower case")
+	}
+	if o.user == "" {
+		var err error
+		if o.user, err = a.con.AskFor("vSphere user (e.g. administrator@vsphere.local)", "pass --user USER"); err != nil {
+			return err
+		}
+	}
+	if o.user == "" || strings.ContainsFunc(o.user, func(r rune) bool { return r == ':' || unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return errors.New("unexpected characters in the user name")
+	}
+	return nil
+}
+
+// load reads the file to install: from --files DIR, or this release's. With --registry, the
+// catalog's address in it becomes the one on the private registry: the same path, without ghcr.io
+// and its owner. Its tag (stable) is the one the air-gap steps push the catalog to.
+func (a *addon) load(ctx context.Context) error {
+	switch a.o.mode {
+	case "every-cluster":
+		a.fileName = "supervisor-service.yaml"
+	case "per-namespace":
+		a.fileName = "addonrepository.yaml"
+	default:
+		return nil
+	}
+	var err error
+	if a.o.files != "" {
+		if a.file, err = os.ReadFile(a.o.files + "/" + a.fileName); err != nil {
+			return fmt.Errorf("cannot read %s/%s", a.o.files, a.fileName)
+		}
+	} else {
+		if version == "" {
+			return errors.New("which release? Use the installer of a GitHub release, or pass --files DIR")
+		}
+		if a.file, err = a.fetch(ctx, a.fileName); err != nil {
+			return err
+		}
+	}
+	if registry := a.o.registry; registry != "" {
+		a.file = ghcr.ReplaceAllLiteral(a.file, []byte(registry+"/"))
+		if !bytes.Contains(a.file, []byte(registry+"/vks-terminal/catalog:")) {
+			return fmt.Errorf("%s names no add-on catalog to fetch from %s", a.fileName, registry)
+		}
+		a.con.Info("The add-on catalog: %s/vks-terminal/catalog", registry)
+	}
+	return nil
+}
+
+// --- Trust: --ca, this machine's CAs, or the root CA in vCenter's own CA list ----------------------
+
+// trustVCenter settles what verifies vCenter's certificate, and makes the client that does.
+func (a *addon) trustVCenter(ctx context.Context) error {
+	address := "https://" + a.o.vcenter + "/"
+	config, from := trust.System(), ""
+	switch {
+	case a.o.cas != nil:
+		config, from = trust.Only(a.o.cas), "the CA in "+a.o.ca
+	case !a.verifies(ctx, address, config):
+		sent, err := a.sent(ctx, a.o.vcenter)
+		if err != nil {
+			return err
+		}
+		// Not verified: the question below is the check.
+		list, err := a.caList(ctx, &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true})
+		if err != nil {
+			return err
+		}
+		root := trust.Signer(sent, list)
+		if root == nil {
+			return errors.New("this machine does not trust vCenter's certificate, and no CA in vCenter's CA list signs it: pass the CA with --ca FILE")
+		}
+		host, _, _ := strings.Cut(a.o.vcenter, ":")
+		if err := a.trustCA(root, "vCenter", host, "Trust this CA for vCenter and the Supervisor?"); err != nil {
+			return err
+		}
+		a.o.cas = []*x509.Certificate{root}
+		config, from = trust.Only(a.o.cas), "that CA"
+	}
+	if from != "" && !a.verifies(ctx, address, config) {
+		return fmt.Errorf("vCenter's certificate does not verify with %s", from)
+	}
+	a.vcTrust, a.vc = config, a.dialer.Client(config, callTime)
+	return nil
+}
+
+// caList is the CA certificates in vCenter's CA list (certs/download.zip, which needs no login),
+// downloaded from a vCenter that config verifies.
+func (a *addon) caList(ctx context.Context, config *tls.Config) ([]*x509.Certificate, error) {
+	address := "https://" + a.o.vcenter + "/certs/download.zip"
+	failed := fmt.Errorf("could not download vCenter's CA list (%s)", address)
+	client := a.dialer.Client(config, time.Minute)
+	defer client.CloseIdleConnections()
+	const most = 1000000 // bytes: of the list, and of each file in it
+	got := call(ctx, client, http.MethodGet, address, nil, nil)
+	if !got.ok() || len(got.Body) > most {
+		return nil, failed
+	}
+	var cas []*x509.Certificate
+	if files, err := zip.NewReader(bytes.NewReader(got.Body), int64(len(got.Body))); err == nil {
+		for _, file := range files.File {
+			if !strings.HasPrefix(file.Name, "certs/lin/") || !strings.HasSuffix(file.Name, ".0") {
+				continue
+			}
+			if text, err := file.Open(); err == nil {
+				pem, _ := io.ReadAll(io.LimitReader(text, most))
+				text.Close()
+				cas = append(cas, trust.Certificates(pem)...)
+			}
+		}
+	}
+	if len(cas) == 0 {
+		return nil, errors.New("vCenter's CA list has no CA certificates")
+	}
+	return cas, nil
+}
+
+// --- vCenter's and the Supervisor's APIs -------------------------------------------------------------
+
+// api is one call in a session, and its reply: see reply. A body goes as JSON, unless kind says
+// otherwise, with the new line that ends it.
+func (a *addon) api(ctx context.Context, client *http.Client, session map[string]string, method, address string, body []byte, kind string, missingOK bool) ([]byte, int) {
+	header := map[string]string{}
+	for name, value := range session {
+		header[name] = value
+	}
+	if body != nil {
+		if kind == "" {
+			kind = "application/json"
+		}
+		header["Content-Type"] = kind
+		body = append(bytes.Clone(body), '\n')
+	}
+	return a.reply(method+" "+address, call(ctx, client, method, address, header, body), missingOK)
+}
+
+// vcapi calls vCenter's namespace-management API.
+func (a *addon) vcapi(ctx context.Context, method, path string, body []byte, missingOK bool) ([]byte, int) {
+	return a.api(ctx, a.vc, map[string]string{"vmware-api-session-id": a.session}, method,
+		"https://"+a.o.vcenter+management+path, body, "", missingOK)
+}
+
+// svapi calls the Supervisor's Kubernetes API.
+func (a *addon) svapi(ctx context.Context, method, path string, body []byte, kind string, missingOK bool) ([]byte, int) {
+	return a.api(ctx, a.svc, map[string]string{"Authorization": "Bearer " + a.token}, method, "https://"+a.sv+path, body, kind, missingOK)
+}
+
+// exists is whether a call's reply says that what it asks for is there. A 404 is no; any other
+// refusal ends the run.
+func exists(_ []byte, rc int) (bool, error) {
+	switch rc {
+	case 0:
+		return true, nil
+	case 2:
+		return false, nil
+	}
+	return false, errSaid
+}
+
+// --- Sign in to vCenter ------------------------------------------------------------------------------
+
+func (a *addon) login(ctx context.Context) error {
+	if a.password == "" {
+		var err error
+		if a.password, err = a.con.AskHidden("Password for "+a.o.user+" (hidden)", "set VSPHERE_PASSWORD"); err != nil {
+			return err
+		}
+	}
+	if a.password == "" {
+		return errors.New("no password")
+	}
+	got := call(ctx, a.vc, http.MethodPost, "https://"+a.o.vcenter+"/api/session", map[string]string{"Authorization": basic(a.o.user, a.password)}, nil)
+	if got.Code != http.StatusOK && got.Code != http.StatusCreated {
+		return fmt.Errorf("vCenter did not accept the login (HTTP %03d)", got.Code)
+	}
+	value, _ := doc.Parse(got.Body)
+	session, _ := value.(string)
+	if !tokenOK(session) {
+		return errors.New("no session in vCenter's reply")
+	}
+	a.session = session
+	return nil
+}
+
+// --- The Supervisor ------------------------------------------------------------------------------------
+
+// supervisors is the Supervisors the run is about: the one named or asked for, the only one, or
+// every one for --status.
+func (a *addon) supervisors(ctx context.Context) ([]supervisor, error) {
+	body, rc := a.vcapi(ctx, http.MethodGet, "/supervisors/summaries", nil, false)
+	if rc != 0 {
+		return nil, errSaid
+	}
+	var all []supervisor
+	var names []string
+	list, _ := doc.Parse(body)
+	for _, item := range doc.List(doc.At(list, "items")) {
+		s := supervisor{doc.Text(doc.At(item, "supervisor")), doc.Text(doc.At(item, "info", "name"))}
+		all = append(all, s)
+		names = append(names, s.name)
+	}
+	wanted := a.o.supervisor
+	if wanted == "" && len(all) > 1 && a.o.mode != "status" {
+		var err error
+		if wanted, err = a.con.AskFor("vCenter has more than one Supervisor. Which one ("+strings.Join(names, ", ")+")", "pass --supervisor NAME"); err != nil {
+			return nil, err
+		}
+	}
+	if wanted != "" {
+		all = slices.DeleteFunc(all, func(s supervisor) bool { return s.name != wanted })
+		if len(all) == 0 {
+			has := "none"
+			if len(names) > 0 {
+				has = strings.Join(names, ", ")
+			}
+			return nil, fmt.Errorf("vCenter has no Supervisor %s (it has: %s)", wanted, has)
+		}
+	}
+	if len(all) == 0 {
+		return nil, errors.New("vCenter has no Supervisor")
+	}
+	return all, nil
+}
+
+// connect finds the Supervisor's address, settles what verifies its certificate, and signs in.
+func (a *addon) connect(ctx context.Context, s supervisor) error {
+	body, rc := a.vcapi(ctx, http.MethodGet, "/supervisors/"+s.id+"/summary", nil, false)
+	if rc != 0 {
+		return errSaid
+	}
+	summary, _ := doc.Parse(body)
+	a.sv = doc.Text(doc.At(summary, "APIEndpoint"))
+	if !hostName.MatchString(a.sv) {
+		return fmt.Errorf("vCenter gives no address for Supervisor %s", s.name)
+	}
+	address := "https://" + a.sv + "/"
+	config := trust.System()
+	switch {
+	case a.o.cas != nil && a.verifies(ctx, address, trust.Only(a.o.cas)):
+		config = trust.Only(a.o.cas)
+	case !a.verifies(ctx, address, config):
+		// The CA in vCenter's CA list that signs it: vCenter is trusted by now.
+		sent, err := a.sent(ctx, a.sv)
+		if err != nil {
+			return err
+		}
+		list, err := a.caList(ctx, a.vcTrust)
+		if err != nil {
+			return err
+		}
+		root := trust.Signer(sent, list)
+		if root == nil {
+			return fmt.Errorf("no CA in vCenter's CA list signs the certificate of Supervisor %s (%s): pass the CA with --ca FILE", s.name, a.sv)
+		}
+		config = trust.Only([]*x509.Certificate{root})
+		if !a.verifies(ctx, address, config) {
+			return fmt.Errorf("the certificate of Supervisor %s (%s) does not verify with vCenter's CA", s.name, a.sv)
+		}
+	}
+	a.svc = a.dialer.Client(config, callTime)
+	got := call(ctx, a.svc, http.MethodPost, "https://"+a.sv+"/wcp/login",
+		map[string]string{"Authorization": basic(a.o.user, a.password), "Content-Type": "application/json"}, nil)
+	if got.Code != http.StatusOK {
+		return fmt.Errorf("Supervisor %s did not accept the login (HTTP %03d)", s.name, got.Code)
+	}
+	value, _ := doc.Parse(got.Body)
+	token := doc.Text(doc.At(value, "session_id"))
+	if !tokenOK(token) {
+		return fmt.Errorf("no session in the reply of Supervisor %s", s.name)
+	}
+	a.token = token
+	return nil
+}
+
+var offersAddon = regexp.MustCompile(`"vks-terminal[.]`)
+
+// look reads what the Supervisor has of either way: service, regs, aris and installs.
+func (a *addon) look(ctx context.Context, s supervisor) error {
+	a.service, a.regs, a.aris, a.installs = nil, nil, nil, nil
+	body, rc := a.vcapi(ctx, http.MethodGet, "/supervisors/"+s.id+"/supervisor-services", nil, false)
+	if rc != 0 {
+		return errSaid
+	}
+	or := func(text, otherwise string) string {
+		if text == "" {
+			return otherwise
+		}
+		return text
+	}
+	list, _ := doc.Parse(body)
+	for _, item := range doc.List(doc.At(list, "supervisor_services")) {
+		if name := doc.Text(doc.At(item, "supervisor_service")); strings.HasPrefix(name, "vks-terminal.") {
+			a.service = &service{name, or(doc.Text(doc.At(item, "current_version")), "-"), or(doc.Text(doc.At(item, "config_status")), "-")}
+			break
+		}
+	}
+	if body, rc = a.svapi(ctx, http.MethodGet, addons+"/namespaces/"+public+"/addonrepositories", nil, "", false); rc != 0 {
+		return fmt.Errorf("cannot read the add-on registrations of Supervisor %s: this needs a vSphere administrator", s.name)
+	}
+	list, _ = doc.Parse(body)
+	for _, item := range doc.List(doc.At(list, "items")) {
+		label := doc.Text(doc.At(item, "metadata", "labels", "app.kubernetes.io/name"))
+		offers := doc.Text(doc.At(item, "metadata", "annotations", "addons.kubernetes.vmware.com/package-offerings"))
+		if label == "vks-terminal" || offersAddon.MatchString(offers) {
+			a.regs = append(a.regs, doc.Text(doc.At(item, "metadata", "name")))
+		}
+	}
+	if body, rc = a.svapi(ctx, http.MethodGet, addons+"/namespaces/"+public+"/addonrepositoryinstalls", nil, "", false); rc != 0 {
+		return errSaid
+	}
+	list, _ = doc.Parse(body)
+	for _, item := range doc.List(doc.At(list, "items")) {
+		if ref, isText := doc.At(item, "spec", "addonRepositoryRef", "name").(string); isText && slices.Contains(a.regs, ref) {
+			a.aris = append(a.aris, doc.Text(doc.At(item, "metadata", "name")))
+		}
+	}
+	if body, rc = a.svapi(ctx, http.MethodGet, addons+"/addoninstalls", nil, "", false); rc != 0 {
+		return errSaid
+	}
+	list, _ = doc.Parse(body)
+	for _, item := range doc.List(doc.At(list, "items")) {
+		namespace := doc.Text(doc.At(item, "metadata", "namespace"))
+		if doc.Text(doc.At(item, "spec", "addonRef", "name")) == "vks-terminal" && !strings.HasPrefix(namespace, "svc-vks-terminal") {
+			a.installs = append(a.installs, namespace+"/"+doc.Text(doc.At(item, "metadata", "name")))
+		}
+	}
+	return nil
+}
+
+// perNamespaceWay is whether the Supervisor has anything of the per-vSphere-Namespace way.
+func (a *addon) perNamespaceWay() bool { return len(a.regs)+len(a.installs) > 0 }
+
+// oneline is names on one line, or none.
+func oneline(names []string) string {
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(names, ", ")
+}
+
+// summary is the per-vSphere-Namespace way as the Supervisor has it.
+func (a *addon) summary() string {
+	return "registration " + oneline(a.regs) + "; AddonInstalls: " + oneline(a.installs)
+}
+
+// status says which way the Supervisor has, on standard output.
+func (a *addon) status(s supervisor) {
+	switch {
+	case a.service != nil && a.perNamespaceWay():
+		fmt.Fprintf(a.stdout, "%s: both ways, which conflict: Supervisor Service %s; per vSphere Namespace: %s. Keep one: --remove asks about each.\n",
+			s.name, a.service, a.summary())
+	case a.service != nil:
+		fmt.Fprintf(a.stdout, "%s: every cluster (Supervisor Service %s)\n", s.name, a.service)
+	case a.perNamespaceWay():
+		fmt.Fprintf(a.stdout, "%s: per vSphere Namespace (%s)\n", s.name, a.summary())
+	default:
+		fmt.Fprintf(a.stdout, "%s: not installed\n", s.name)
+	}
+}

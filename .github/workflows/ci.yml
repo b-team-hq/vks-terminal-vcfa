@@ -33,6 +33,7 @@ jobs:
       portal: ${{ steps.parts.outputs.portal }}
       image: ${{ steps.parts.outputs.image }}
       addon: ${{ steps.parts.outputs.addon }}
+      installer: ${{ steps.parts.outputs.installer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,6 +61,8 @@ jobs:
           part portal 'portal/|VERSION$|LICENSE$|NOTICE$'
           part image 'image/|auth/|VERSION$|LICENSE$|NOTICE$'
           part addon 'addon/|VERSION$|\.github/actions/carvel/'
+          # The installer, its tests, and the scripts it is held to.
+          part installer 'installer/|test/installer/|addon/install-addon|portal/install-plugin|VERSION$|LICENSE$|NOTICE$'
 
   # Before any build, and on every change: docs/toolbox.md is no part's, and a failure in "Changed
   # parts" would skip every other job.
@@ -271,12 +274,91 @@ jobs:
           test -f "$RUNNER_TEMP/stable/$packages/$next.yml"
           echo "== stable holds $first, unchanged since its release, and $next"
 
+  # The Go installer (installer/), beside the scripts it replaces: all of them in the same scenarios,
+  # against a fake vCenter and a fake VCF Automation on the runner.
+  installer:
+    name: installer
+    needs: changes
+    if: needs.changes.outputs.installer == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check (gofmt, vet for Linux, macOS and Windows, tests), offline
+        run: make -C installer check
+      - name: Build it for every system, twice, to the same bytes
+        run: |
+          make -C installer build test-build
+          (cd installer/dist && sha256sum install-vks-terminal-vcfa_* test/*) | tee "$RUNNER_TEMP/first"
+          make -C installer build
+          (cd installer/dist && sha256sum install-vks-terminal-vcfa_* test/*) | diff "$RUNNER_TEMP/first" -
+      # The scripts reach a Supervisor on port 443 only, so the fake vCenter listens there.
+      - name: The scripts and the Go installer in the same scenarios, and the Go one says and does what the bash ones do
+        run: |
+          sudo sysctl -q net.ipv4.ip_unprivileged_port_start=0
+          SHELLS=bash,pwsh,go INSTALL_VKS_TERMINAL_VCFA="$GITHUB_WORKSPACE/installer/dist/test/install-vks-terminal-vcfa_Linux_x86_64" \
+            python3 test/installer/compare_installers.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: installer/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  # Each of the other builds, run on the system it is for, in the same scenarios.
+  installer-systems:
+    name: installer (${{ matrix.system }})
+    needs: installer
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: Linux on Arm, runner: ubuntu-24.04-arm, file: install-vks-terminal-vcfa_Linux_aarch64, python: python3}
+          - {system: macOS on Apple silicon, runner: macos-26, file: install-vks-terminal-vcfa_Darwin_arm64, python: python3}
+          - {system: macOS on Intel, runner: macos-26-intel, file: install-vks-terminal-vcfa_Darwin_x86_64, python: python3}
+          - {system: Windows, runner: windows-2025, file: install-vks-terminal-vcfa_Windows_x86_64.exe, python: python}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      FILE: ${{ matrix.file }}
+      PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: installer/dist
+      - name: It runs here, with its version and the licences in it
+        run: |
+          chmod +x "installer/dist/$FILE" "installer/dist/test/$FILE" # an artifact does not keep that
+          [ "$("installer/dist/$FILE" --version)" = "install-vks-terminal-vcfa $(tr -d ' \n' < VERSION)" ]
+          licenses=$("installer/dist/$FILE" --licenses)
+          grep -q '^==> licenses/go/LICENSE' <<<"$licenses"
+          for tool in addon plugin; do
+            usage=$("installer/dist/$FILE" "$tool" --help)
+            grep -q "^usage: install-vks-terminal-vcfa $tool " <<<"$usage"
+          done
+      - name: It installs, shows and removes the add-on and the plugin, with a fake vCenter and a fake VCF Automation
+        run: SHELLS=go INSTALL_VKS_TERMINAL_VCFA="$GITHUB_WORKSPACE/installer/dist/test/$FILE" "$PYTHON" test/installer/test_installer.py -v
+      # For the record only: the bash installers have never run on macOS in CI. This says whether
+      # they pass the scenarios there, and whether the Go one says and does the same. As root: the
+      # scripts need the fake vCenter on port 443 of 127.0.0.1, which macOS gives to root only.
+      - name: The bash installers here, and the Go one beside them (does not fail the job)
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        timeout-minutes: 8
+        run: sudo env SHELLS=bash,go INSTALL_VKS_TERMINAL_VCFA="$GITHUB_WORKSPACE/installer/dist/test/$FILE" "$PYTHON" test/installer/compare_installers.py -v
+
   installers-windows:
     name: installers (Windows)
     needs: changes
-    if: needs.changes.outputs.portal == 'true' || needs.changes.outputs.addon == 'true'
+    if: needs.changes.outputs.portal == 'true' || needs.changes.outputs.addon == 'true' || needs.changes.outputs.installer == 'true'
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -344,10 +426,20 @@ jobs:
           }
           $found | Format-Table -AutoSize -Wrap ScriptName, RuleName, Line, Message
           if ($found) { exit 1 }
+      # For the record only: the PowerShell installers have never run whole on Windows in CI. This
+      # says whether they pass the scenarios there, in Windows PowerShell 5.1 and PowerShell 7.
+      - name: They install, show and remove, with a fake vCenter and a fake VCF Automation (does not fail the job)
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $env:SHELLS = 'powershell,pwsh'
+          python test/installer/test_installer.py -v
+          exit $LASTEXITCODE
 
   result:
     name: CI result
-    needs: [changes, clis, auth, portal, image, addon, installers-windows]
+    needs: [changes, clis, auth, portal, image, addon, installer, installer-systems, installers-windows]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2

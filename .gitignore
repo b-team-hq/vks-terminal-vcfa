@@ -2,6 +2,7 @@
 /auth/dist/
 /addon/dist/
 /portal/dist/
+/installer/dist/
 
 # Portal dependencies and Angular's build cache (npm ci and npm run build run in portal/).
 /portal/node_modules/
