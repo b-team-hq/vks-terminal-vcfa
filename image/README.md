@@ -45,6 +45,7 @@ from inside:
 | Tests | Check |
 | --- | --- |
 | [`tests/clis.yaml`](tests/clis.yaml) | Every CLI runs, and kubectl is the tag's version |
+| [`tests/kubeconfig.yaml`](tests/kubeconfig.yaml) | `vks-terminal-kubeconfig` keeps the context and namespaces that kubectl set |
 | [`tests/licenses.yaml`](tests/licenses.yaml) | VKS Terminal's licence and notice, every CLI's licence, and the Ubuntu packages' copyright files |
 | [`tests/scanners.yaml`](tests/scanners.yaml) | The dpkg records scanners read |
 | [`tests/shell.yaml`](tests/shell.yaml) | What a user's shell needs and shows: the login shell's first lines, `toolbox-info`, bash completion, and the commands the page's shell command uses |
@@ -135,3 +136,4 @@ of `clis/all/aqua.yaml`, [which versions](../docs/toolbox.md#which-versions), an
 | [`overlay/`](overlay/) | Files the image carries as they are: `toolbox-start`, the login shell's setup, and `THIRD-PARTY`, which says where every part's licence is |
 | [`tests/`](tests/) | The goss tests, the pod's settings for them, `run`, which tests one image, and `check-clis`, which checks the sets against `clis.yaml`, `licenses/update` and [the guide](../docs/toolbox.md) without building (with its tests, `check_clis_test.py`) |
 | [`toolbox-info/`](toolbox-info/) | `toolbox-info`, in Go with no dependencies ([what it shows](../docs/toolbox.md#toolbox-info)). The build checks it (`gofmt`, `go vet`, `go test`) and builds it in the Go image `../auth` pins. |
+| [`vks-terminal-kubeconfig/`](vks-terminal-kubeconfig/) | `vks-terminal-kubeconfig`, checked and built in the same way ([what it does](../docs/toolbox.md#vks-terminal-kubeconfig)) |
