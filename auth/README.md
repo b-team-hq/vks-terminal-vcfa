@@ -2,7 +2,11 @@
 
 The one program in a toolbox pod that handles the user's credentials. It lets kubectl, helm and k9s
 act as the signed-in portal user, without an API token or an administrator kubeconfig. Go, standard
-library only. It has VKS Terminal's version ([`../VERSION`](../VERSION)), and the toolbox images
+library only.
+
+This module also holds [`vks-terminal-shell`](#vks-terminal-shell), which handles no credentials:
+the command that starts the user's shell. It is here because `release` shares its code for the
+shell ([`internal/dtach`](internal/dtach/)). It has VKS Terminal's version ([`../VERSION`](../VERSION)), and the toolbox images
 build it from this folder. [../docs/architecture.md](../docs/architecture.md#the-session-token) explains how it works.
 
 ## Before you start
@@ -13,10 +17,13 @@ podman and make, on Linux or macOS. Go itself is not needed: make runs Go in a c
 ## Check a change
 
 ```bash
-make check   # gofmt, go vet and the tests
+make check                         # gofmt, go vet and the tests, with the race detector
+make check-shell DTACH=/usr/bin/dtach  # vks-terminal-shell's tests that start real shells
 ```
 
-The tests run each command against fake VCF Automation and Pinniped servers.
+The tests run each command against fake VCF Automation and Pinniped servers. `make check` skips
+the tests that need dtach, which the Go image does not have; `check-shell` runs them with the dtach
+given (CI's, from Ubuntu 24.04 as in the toolbox image), bash and a pseudo-terminal.
 
 ## Build a release
 
@@ -50,6 +57,17 @@ other part.
 | `token` | The page, over exec | Saves the portal session token, one line of at most 64 KiB on standard input |
 | `version` | Anyone | Prints the version |
 
+## vks-terminal-shell
+
+`vks-terminal-shell USER ROWS COLS` is the command of every terminal connection, in both flavors
+of VKS Terminal: it starts USER's `bash -l` under dtach (socket `/tmp/vks-terminal/USER`), or
+returns to it, ending the shell's other clients and making it redraw at ROWS by COLS
+([how](../docs/architecture.md#the-shell)). USER is `[a-z0-9._-]`, not starting with `.` or `-`,
+at most 64 characters; the size is kept between 2 by 10 and 1000 by 1000. It exits 2 for a usage
+error and 1 if it could not start the shell; otherwise it becomes dtach. `--version` prints its
+version, which the page asks to tell whether a toolbox has it. The toolbox image builds it
+(`image/Containerfile`, stage `shell`); it is not in the vks-terminal-auth archive or image.
+
 ## Files it reads and writes
 
 | File | Default | Changed with |
@@ -65,13 +83,15 @@ other part.
 | --- | --- |
 | [`build/`](build/) | What `make` runs: `package`, which builds the archive in the Go container, and the image's `Containerfile` |
 | [`cmd/vks-terminal-auth/`](cmd/vks-terminal-auth/main.go) | The command: `main` |
+| [`cmd/vks-terminal-shell/`](cmd/vks-terminal-shell/main.go) | vks-terminal-shell's `main` |
+| [`internal/dtach/`](internal/dtach/) | The user's shell under dtach: vks-terminal-shell, and whether the shell still runs, for `release`; its tests start real shells when dtach is there |
 | [`internal/cli/`](internal/cli/) | The commands, and their tests against fake servers |
 | [`internal/kubectl/`](internal/kubectl/) | What kubectl reads: the kubeconfig `setup` writes, and the ExecCredential `credential` prints |
 | [`internal/login/`](internal/login/) | The cluster certificate: VCF Automation's VksCredentialRequest, then Pinniped's TokenCredentialRequest |
 | [`internal/safefile/`](internal/safefile/) | Writes a file in one step, so no reader sees half of it |
 | [`internal/settings/`](internal/settings/) | Reads and checks the pod's settings |
 | [`internal/state/`](internal/state/) | The saved token and the cached certificate |
-| [`Makefile`](Makefile) | `make`, `make check`, `make clean` |
+| [`Makefile`](Makefile) | `make`, `make check`, `make check-shell`, `make clean` |
 
 ## Status
 

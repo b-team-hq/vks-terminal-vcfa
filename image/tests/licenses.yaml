@@ -26,11 +26,12 @@ file:
     exists: true
 command:
   # Every CLI in /usr/local/bin has its licence. vi and vim are vim-tiny, an Ubuntu package;
-  # toolbox-info, vks-terminal-auth and vks-terminal-kubeconfig are VKS Terminal's.
+  # toolbox-info, vks-terminal-auth, vks-terminal-kubeconfig and vks-terminal-shell are VKS
+  # Terminal's.
   every CLI has its licence:
     exec: >-
       bash -c 'missing=0; for f in /usr/local/bin/*; do n=${f##*/};
-      case $n in vi|vim|toolbox-info|vks-terminal-auth|vks-terminal-kubeconfig) continue ;; esac;
+      case $n in vi|vim|toolbox-info|vks-terminal-auth|vks-terminal-kubeconfig|vks-terminal-shell) continue ;; esac;
       ls /usr/share/doc/"$n"/* >/dev/null 2>&1 || { echo "no licence: $n"; missing=1; }; done;
       exit $missing'
     exit-status: 0

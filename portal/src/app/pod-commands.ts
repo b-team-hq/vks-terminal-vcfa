@@ -17,19 +17,36 @@ export function shellName(user: string): string {
   );
 }
 
+/** The toolbox image's command for the user's shell (auth/cmd/vks-terminal-shell). */
+const SHELL = '/usr/local/bin/vks-terminal-shell';
+
+/**
+ * What tells whether a toolbox has vks-terminal-shell: it prints "vks-terminal-shell VERSION". A
+ * toolbox image from before it has none, and the exec fails.
+ */
+export const SHELL_CHECK_COMMAND = [SHELL, '--version'];
+
 /**
  * The command for the user's shell, ROWS by COLS characters. The shell runs under dtach, one per
  * user (SHELL, from shellName, names it), so it outlives the connection: connecting again returns
- * to it. Without dtach (an older toolbox) it is a plain login shell.
+ * to it.
  *
- * The command sets the terminal's size itself (stty), because in a vSphere Pod the exec size
- * messages do not work (see ExecSession). Returning to a shell, it first ends that shell's
- * earlier clients (exec processes, parent 0, that a dropped connection leaves behind; the
- * shell's own dtach process is never one of them), then attaches one row short and sets the
- * full size half a second later: a real size change makes the shell, or a full-screen program,
- * redraw what a fresh terminal would otherwise not show.
+ * The command sets the terminal's size itself, because in a vSphere Pod the exec size messages do
+ * not work (see ExecSession). Returning to a shell, it ends that shell's earlier clients (which a
+ * dropped connection leaves behind) and makes the shell, or a full-screen program, redraw what a
+ * fresh terminal would otherwise not show.
+ *
+ * With HELPER (the toolbox has vks-terminal-shell, SHELL_CHECK_COMMAND), the command is that
+ * program, with the shell's name and size as its arguments. Without it, the command is the script
+ * that toolboxes from before it need, which does the same with ps, setsid, stty and a guessed half
+ * second; without dtach, it is a plain login shell.
  */
-export function shellCommand(shell: string, rows: number, cols: number): string[] {
+export function shellCommand(shell: string, rows: number, cols: number, helper = false): string[] {
+  const size = (n: number, min: number) =>
+    String(Math.min(1000, Math.max(min, Math.floor(n) || min)));
+  if (helper) {
+    return [SHELL, shell, size(rows, 2), size(cols, 10)];
+  }
   const dtach = 'dtach -A "$s" -E -z -r winch bash -l';
   // The indentation shows the script's nesting, so Prettier leaves it alone.
   // prettier-ignore
@@ -45,7 +62,6 @@ export function shellCommand(shell: string, rows: number, cols: number): string[
       `exec env TERM=xterm-256color ${dtach}; ` +
     'fi; ' +
     'stty rows "$2" cols "$3"; exec env TERM=xterm-256color bash -l';
-  const size = (n: number, min: number) => String(Math.max(min, Math.floor(n) || min));
   return ['sh', '-c', script, 'vks-terminal', shell, size(rows, 2), size(cols, 10)];
 }
 

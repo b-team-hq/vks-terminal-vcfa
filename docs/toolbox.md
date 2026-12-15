@@ -212,6 +212,7 @@ documentation says which istioctl versions a mesh supports.
 | vks-terminal-auth | `/usr/local/bin/vks-terminal-auth`, and VKS Terminal's licence and notice and Go's licence in `/usr/share/doc/vks-terminal` (two layers) | Yes |
 | toolbox-info | `/usr/local/bin/toolbox-info` | Yes |
 | vks-terminal-kubeconfig | `/usr/local/bin/vks-terminal-kubeconfig` | Yes |
+| vks-terminal-shell | `/usr/local/bin/vks-terminal-shell`, the command of every terminal connection | Yes |
 | CLIs for one Kubernetes version | antctl, calicoctl, kubectl, each with its licence | No |
 
 An image is about 1.4 GB unpacked; all but about 200 MB of it is in the shared layers, so a
@@ -221,7 +222,8 @@ vks-terminal-auth and the licence files from the vks-terminal-auth image of the 
 built from `auth/` first (a release does the same: the build is reproducible, so it is the binary the
 release publishes).
 It builds toolbox-info and vks-terminal-kubeconfig itself, from their folders in `image/`, with the
-Go image `auth/` builds with, once their tests pass.
+Go image `auth/` builds with, once their tests pass, and vks-terminal-shell the same way, from
+`auth/` (it shares vks-terminal-auth's code for the shell, not its credentials code).
 
 ## Chiselled Ubuntu
 

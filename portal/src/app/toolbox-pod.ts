@@ -13,9 +13,14 @@ import {
   toolboxOutdated,
   toolboxUser,
 } from './toolbox-objects';
+import { SHELL_CHECK_COMMAND } from './pod-commands';
+import { runExec } from './pod-exec';
 import { type Vcfa, type VsphereNamespace, message } from './vcfa';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Whether each pod, by UID, has vks-terminal-shell, as ToolboxPod.hasShell found out. */
+const shells = new Map<string, Promise<boolean>>();
 
 /** Where a long step reports its progress, and how it learns that it should stop. */
 export interface Progress {
@@ -151,6 +156,28 @@ export class ToolboxPod {
       throw new Error(`Toolbox pod ${this.name} was replaced since it was checked; connect again.`);
     }
     await this.check(pod);
+  }
+
+  /**
+   * Whether the pod waitReady checked has vks-terminal-shell, for shellCommand. Asked once per pod
+   * (by UID); if the question fails for any reason, the answer is no, and the shell starts with the
+   * script, which works in every toolbox.
+   */
+  hasShell(): Promise<boolean> {
+    const uid = this.uid;
+    if (!uid) {
+      return Promise.resolve(false);
+    }
+    let answer = shells.get(uid);
+    if (!answer) {
+      const url = this.vcfa.execUrl(this.ns, this.name, SHELL_CHECK_COMMAND, { tty: false });
+      answer = runExec(url, '', 15_000).then(
+        (out) => out.startsWith('vks-terminal-shell '),
+        () => false,
+      );
+      shells.set(uid, answer);
+    }
+    return answer;
   }
 
   /**

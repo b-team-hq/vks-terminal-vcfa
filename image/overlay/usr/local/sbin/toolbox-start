@@ -27,9 +27,11 @@ fail() {
   stay
 }
 
-# The writable volumes are there: the state, the kubeconfig's directory and the shells' sockets.
+# The writable volumes are there: the state, the kubeconfig's directory and the shells' sockets,
+# whose directory is the user's alone, as vks-terminal-shell makes it.
 check_volumes() {
-  mkdir -p "$state" "$HOME/.kube" /tmp/vks-terminal 2>/dev/null &&
+  mkdir -p "$state" "$HOME/.kube" 2>/dev/null &&
+    mkdir -p -m 700 /tmp/vks-terminal 2>/dev/null &&
     touch "$state/.writable" 2>/dev/null && rm -f "$state/.writable"
 }
 

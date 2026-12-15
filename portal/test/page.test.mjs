@@ -58,7 +58,10 @@ after(() => browser?.close());
 const b64 = (s) => Buffer.from(s).toString('base64');
 
 /** A made-up VCF Automation with one cluster, and a browser signed in to it: tab() opens the page. */
-async function portal(t, { config = {}, version = 'v1.36.1', app = 'dev', old = false } = {}) {
+async function portal(
+  t,
+  { config = {}, version = 'v1.36.1', app = 'dev', old = false, shellHelper = true } = {},
+) {
   const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
   t.after(() => context.close());
   const s = {
@@ -70,6 +73,10 @@ async function portal(t, { config = {}, version = 'v1.36.1', app = 'dev', old = 
     ran: [],
     /** The open shell connections, newest last. */
     shells: [],
+    /** The command of each shell connection, in order, and how often the page asked for
+     * vks-terminal-shell. */
+    shellCommands: [],
+    shellChecks: 0,
     /** The running shell: connecting returns to it. */
     shellNumber: 0,
     shellRuns: false,
@@ -171,8 +178,18 @@ async function portal(t, { config = {}, version = 'v1.36.1', app = 'dev', old = 
     };
     const success = { status: 'Success' };
     const failure = (message) => ({ status: 'Failure', message });
-    if (command[0] === 'sh') {
+    if (command[0] === '/usr/local/bin/vks-terminal-shell' && command[1] === '--version') {
+      // An older toolbox (shellHelper false) has no vks-terminal-shell, and the exec fails.
+      s.shellChecks++;
+      if (!shellHelper) {
+        return end(failure('exec: "/usr/local/bin/vks-terminal-shell": no such file or directory'));
+      }
+      ws.send(frame(1, 'vks-terminal-shell 9.9.9\n'));
+      return end(success);
+    }
+    if (command[0] === 'sh' || command[0] === '/usr/local/bin/vks-terminal-shell') {
       // The shell, as shellCommand has it: connecting ends the earlier connection to it.
+      s.shellCommands.push(command);
       for (const other of s.shells.splice(0)) {
         other.end(failure('command terminated with exit code 143'));
       }
@@ -433,4 +450,29 @@ test('recreating and removing clear the terminal; reconnecting does not', async 
     assert.doesNotMatch(await shown(page), /MARKER/);
     await mark();
   }
+});
+
+test("the terminal runs the toolbox's vks-terminal-shell, and asks only once per pod", async (t) => {
+  const s = await portal(t);
+  const page = await s.open();
+  const [command] = s.shellCommands;
+  assert.equal(command.length, 4);
+  assert.deepEqual(command.slice(0, 2), ['/usr/local/bin/vks-terminal-shell', 'sample']);
+  assert.match(command[2], /^[0-9]+$/);
+  assert.match(command[3], /^[0-9]+$/);
+  // A dropped connection reconnects to the same pod: the answer is kept.
+  s.shells[0].drop();
+  await until(() => s.shellCommands.length === 2 && s.shells.length === 1, 'the reconnection');
+  await until(() => connected(page), 'connected');
+  assert.equal(s.shellCommands[1][0], '/usr/local/bin/vks-terminal-shell');
+  assert.equal(s.shellChecks, 1);
+});
+
+test('a toolbox without vks-terminal-shell gets the shell script', async (t) => {
+  const s = await portal(t, { shellHelper: false });
+  await s.open();
+  assert.equal(s.shellChecks, 1);
+  const [command] = s.shellCommands;
+  assert.deepEqual(command.slice(0, 2), ['sh', '-c']);
+  assert.equal(command[4], 'sample');
 });
