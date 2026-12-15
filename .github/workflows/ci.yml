@@ -198,6 +198,10 @@ jobs:
             grep -q 'End of the common part' <(common "$f")
             diff <(common "$f") <(common "../portal/${f/addon/plugin}")
           done
+      - name: Check the cluster's role bindings
+        run: |
+          shellcheck test-rbac
+          ./test-rbac
       - name: Render this version, the Supervisor's registration and the Supervisor Service
         run: |
           make render DOMAIN=example.com PULL=registry.example.com
