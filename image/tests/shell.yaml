@@ -1,6 +1,7 @@
 # What a user's shell needs and shows.
 file:
-  # The VKS Terminal page runs the shell under dtach; its command also uses ps, setsid and stty.
+  # The terminal's command, vks-terminal-shell, runs the shell under dtach. The script that pages
+  # from before it send uses ps, setsid and stty as well.
   /usr/bin/dtach:
     exists: true
   /usr/bin/ps:
@@ -33,7 +34,7 @@ command:
     exec: >-
       clis=$(toolbox-info -o json | jq -r '.clis[] | keys[]') || exit 1;
       for f in /usr/local/bin/*; do n=${f##*/};
-      case $n in vi|vim|toolbox-info|vks-terminal-kubeconfig) continue ;; esac;
+      case $n in vi|vim|toolbox-info|vks-terminal-kubeconfig|vks-terminal-shell) continue ;; esac;
       echo "$clis" | grep -qxF "$n" || { echo "not listed: $n"; exit 1; }; done
     exit-status: 0
   toolbox-info's YAML is the same document as its JSON:
@@ -63,3 +64,22 @@ command:
   The editor and the pager are there:
     exec: command -v "$EDITOR" && command -v "$PAGER"
     exit-status: 0
+  # vks-terminal-shell, on terminals that dtach -n makes, as the exec API would: a connection
+  # starts the user's shell, a second one ends the first one's client and gets the shell at its own
+  # size, and the shell's exit removes its socket. (Its own tests cover the redraw.)
+  vks-terminal-shell starts the user's shell and returns to it:
+    exec: >-
+      bash -c 'set -e; cd "$(mktemp -d)"; s=/tmp/vks-terminal/goss.user;
+      wait_for() { for i in $(seq 100); do eval "$1" && return; sleep 0.1; done; echo "never: $1"; exit 1; };
+      size() { rm -f size; printf "stty size > $PWD/size\r" | dtach -p "$s"; wait_for "[ -s size ]"; cat size; };
+      dtach -n a -E vks-terminal-shell goss.user 30 100; wait_for "[ -S $s ]";
+      [ "$(stat -c %a /tmp/vks-terminal)" = 700 ]; [ "$(size)" = "30 100" ];
+      dtach -n b -E vks-terminal-shell goss.user 40 120; wait_for "[ ! -S a ]";
+      [ -S b ]; [ "$(size)" = "40 120" ];
+      printf "exit\r" | dtach -p "$s"; wait_for "[ ! -S $s ] && [ ! -S b ]"; echo ok'
+    exit-status: 0
+    stdout:
+      - ok
+  vks-terminal-shell refuses a user name that is not a file name:
+    exec: vks-terminal-shell ../toolbox 24 80
+    exit-status: 2

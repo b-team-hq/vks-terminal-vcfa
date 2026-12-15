@@ -7,6 +7,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A merge queue on main, if the repository has one, runs this for each pull request it is about
+  # to merge, on top of the ones ahead of it.
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -30,7 +33,6 @@ jobs:
       portal: ${{ steps.parts.outputs.portal }}
       image: ${{ steps.parts.outputs.image }}
       addon: ${{ steps.parts.outputs.addon }}
-      kubernetes: ${{ steps.parts.outputs.kubernetes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,7 +41,7 @@ jobs:
       - id: parts
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           if [ "$EVENT" = workflow_dispatch ] || [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             changed=all
@@ -58,9 +60,6 @@ jobs:
           part portal 'portal/|VERSION$|LICENSE$|NOTICE$'
           part image 'image/|auth/|VERSION$|LICENSE$|NOTICE$'
           part addon 'addon/|VERSION$|\.github/actions/carvel/'
-          # The Kubernetes minor versions there are images for: one image job each.
-          echo "kubernetes=$(find image/clis -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -printf '%f\n' | sort -V |
-            jq -Rcs 'split("\n") | map(select(. != ""))')" | tee -a "$GITHUB_OUTPUT"
 
   # Before any build, and on every change: docs/toolbox.md is no part's, and a failure in "Changed
   # parts" would skip every other job.
@@ -89,6 +88,12 @@ jobs:
           persist-credentials: false
       - name: Check (gofmt, vet, tests) and build vks-terminal-auth
         run: make -C auth
+      # The tests that start real shells, which the Go image cannot (it has no dtach): with Ubuntu
+      # 24.04's dtach, the toolbox image's.
+      - name: vks-terminal-shell with real shells
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends dtach
+          make -C auth check-shell DTACH=/usr/bin/dtach
       - name: Summary
         run: |
           { echo '### vks-terminal-auth'; echo '```'; cat auth/dist/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -143,26 +148,26 @@ jobs:
         run: |
           { echo '### Portal plugin'; echo '```'; sha256sum dist/*.zip; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+  # Every image, one per Kubernetes minor version in image/clis, in one job: all but the last step of
+  # their build is the same, so the images after the first take it from the first one's build.
   image:
-    name: image (${{ matrix.kubernetes }})
+    name: image
     needs: changes
     if: needs.changes.outputs.image == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        kubernetes: ${{ fromJSON(needs.changes.outputs.kubernetes) }}
-    env:
-      KUBERNETES: ${{ matrix.kubernetes }}
     steps:
-      # The build stores every CLI set twice over (aqua's downloads and its copies) and needs more
-      # room than a runner has free, so it removes preinstalled SDKs this job never uses.
-      - name: Make room on the runner
+      # The build stores every CLI set twice over (aqua's downloads and its copies). It ran out of
+      # room on a runner with 13 GB free and fits in 39 GB, so a runner with less than 40 GB free
+      # first loses the preinstalled SDKs this job never uses, which takes two minutes or more.
+      - name: Make room on the runner, if it has little
         run: |
           df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
-          df -h /
+          free=$(df --output=avail -BG / | tail -n 1 | tr -dc 0-9)
+          if [ "$free" -lt 40 ]; then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
+            df -h /
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -173,15 +178,16 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q dtach
           shellcheck image/overlay/usr/local/sbin/toolbox-start image/tests/idle
           sudo image/tests/idle
-      - name: Build vks-terminal-auth, then the image with it
-        run: make -C image KUBERNETES="$KUBERNETES"
-      - name: Test the image
-        run: make -C image test KUBERNETES="$KUBERNETES"
+      # JOBS: the stages that do not need each other build side by side, on the runner's four CPUs.
+      - name: Build vks-terminal-auth, then the images with it
+        run: make -C image JOBS=4
+      # -k: an image that fails its tests does not keep the others from theirs.
+      - name: Test the images
+        run: make -k -C image test
       - name: Summary
         run: |
-          image=vks-terminal:$KUBERNETES-$(tr -d ' \n' < VERSION)
-          { echo "### $image"; echo '```'
-            podman image ls --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.Size}}' "$image"
+          { echo "### vks-terminal images"; echo '```'
+            podman image ls --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.Size}}' | grep '/vks-terminal:' | sort -V
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   addon:
