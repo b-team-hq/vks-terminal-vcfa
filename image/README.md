@@ -96,7 +96,16 @@ CLI says which version line it follows ([which versions](../docs/toolbox.md#whic
    licenses/update
    ```
 
-5. Review the diff of the `aqua.yaml`, `aqua-checksums.json` and `licenses/` files, then `make` and
+5. Check the sets against their tests and the guide, which CI does too, before any build:
+
+   ```bash
+   tests/check-clis
+   ```
+
+   A new CLI needs a line in the list in `licenses/update`, a test in `tests/clis.yaml` that runs it,
+   and a place in [the tools](../docs/toolbox.md#the-tools); a CLI taken out leaves none of them.
+
+6. Review the diff of the `aqua.yaml`, `aqua-checksums.json` and `licenses/` files, then `make` and
    `make test`.
 
 When a new VKS catalog moves a version line, update its name and date in three places: the header
@@ -107,10 +116,10 @@ of `clis/all/aqua.yaml`, [which versions](../docs/toolbox.md#which-versions), an
 
 1. Copy the newest set, such as `cp -R clis/1.37 clis/1.38`.
 2. In `clis/1.38/aqua.yaml`, set the versions of kubectl, antctl and calicoctl for that Kubernetes
-   version ([which versions](../docs/toolbox.md#which-versions)).
+   version, and add its row to [which versions](../docs/toolbox.md#which-versions).
 3. Write its checksums: `aqua -c clis/1.38/aqua.yaml update-checksum --prune`.
 4. Take the licence files of its versions: `licenses/update`.
-5. `make 1.38` and `make test-1.38`.
+5. `tests/check-clis`, then `make 1.38` and `make test-1.38`.
 
 `make`, CI and releases build an image for every set in `clis/`.
 
@@ -125,6 +134,6 @@ of `clis/all/aqua.yaml`, [which versions](../docs/toolbox.md#which-versions), an
 | [`os/dpkg-status`](os/dpkg-status) | Writes the dpkg records scanners read ([scanning](../docs/security.md#scanning-the-image)) |
 | [`os/slices/`](os/slices/) | The Chisel slices for bash-completion and dtach |
 | [`overlay/`](overlay/) | Files the image carries as they are: `toolbox-start`, the login shell's setup, and `THIRD-PARTY`, which says where every part's licence is |
-| [`tests/`](tests/) | The goss tests, the pod's settings for them, and `run`, which tests one image |
+| [`tests/`](tests/) | The goss tests, the pod's settings for them, `run`, which tests one image, and `check-clis`, which checks the sets against `clis.yaml`, `licenses/update` and [the guide](../docs/toolbox.md) without building (with its tests, `check_clis_test.py`) |
 | [`toolbox-info/`](toolbox-info/) | `toolbox-info`, in Go with no dependencies ([what it shows](../docs/toolbox.md#toolbox-info)). The build checks it (`gofmt`, `go vet`, `go test`) and builds it in the Go image `../auth` pins. |
 | [`vks-terminal-kubeconfig/`](vks-terminal-kubeconfig/) | `vks-terminal-kubeconfig`, checked and built in the same way ([what it does](../docs/toolbox.md#vks-terminal-kubeconfig)) |

@@ -1,29 +1,43 @@
 import { Component, OnInit, inject, output, signal } from '@angular/core';
-import type { PodObject } from './kubernetes-objects';
+import type { ClusterAddonObject, PodObject } from './kubernetes-objects';
 import type { PluginSettings } from './plugin-settings';
 import {
   TOOLBOX_SELECTOR,
-  kubernetesMinor,
   podState,
+  toolboxImage,
   toolboxOutdated,
   usersToolboxes,
 } from './toolbox-objects';
-import { AddonSettings, Vcfa, VksCluster, VsphereNamespace, message } from './vcfa';
-import { VERSION } from './version';
+import { AddonSettings, ApiError, Vcfa, VksCluster, VsphereNamespace, message } from './vcfa';
 
 export interface Target {
   ns: VsphereNamespace;
   cluster: VksCluster;
 }
 
+/**
+ * What the page could read of a cluster's ClusterAddon: the object (undefined: there is none), that
+ * the user may not read it, or why it could not be read.
+ */
+type ClusterAddonRead =
+  { found: ClusterAddonObject | undefined } | { forbidden: true } | { error: string };
+
+/** The add-on cell: its text and its tooltip. */
+interface AddonCell {
+  text: string;
+  title: string;
+}
+
 interface Row {
   ns: VsphereNamespace;
   cluster?: VksCluster;
   /**
-   * The cluster's vks-terminal add-on (null: not installed; undefined: unknown, with addonError).
+   * The cluster's vks-terminal add-on's settings (null: none; undefined: unknown, with addonError).
    */
   addon?: AddonSettings | null;
   addonError?: string;
+  /** The add-on cell. */
+  addonCell?: AddonCell;
   /** The user's toolbox pod's state; 'unknown' if the pods could not be listed. */
   toolbox?: string;
   /** The toolbox cell's tooltip: why it is unknown, or out of date. */
@@ -86,7 +100,7 @@ interface Row {
                 <td>{{ c.name }}</td>
                 <td>{{ c.version }}</td>
                 <td>{{ c.phase || '?' }}</td>
-                <td [title]="addonTitle(r, c)">{{ addonText(r) }}</td>
+                <td [title]="r.addonCell?.title ?? ''">{{ r.addonCell?.text }}</td>
                 <td [title]="r.toolboxTitle ?? ''">{{ r.toolbox || 'not created yet' }}</td>
                 <td>
                   <button type="button" class="btn btn-sm btn-primary"
@@ -129,7 +143,7 @@ export class ClusterListComponent implements OnInit {
       const [{ namespaces, failed }, user, settings] = await Promise.all([
         this.vcfa.namespaces(),
         this.vcfa.userName(),
-        // Only to tell whether a toolbox is out of date.
+        // Only to tell which image a toolbox pulls, and whether one is out of date.
         this.vcfa.settings().catch(() => undefined),
       ]);
       const perNamespace = await Promise.all(
@@ -189,7 +203,8 @@ export class ClusterListComponent implements OnInit {
   }
 
   /**
-   * A cluster's row: its add-on, read now, and the state of the user's toolbox pod, if any (TOOLBOX
+   * A cluster's row: its add-on, read now (its settings, and its ClusterAddon where the user may
+   * read it), and the state of the user's toolbox pod, if any (TOOLBOX
    * is why the pods could not be listed, if they could not), and whether it is out of date.
    */
   private async clusterRow(
@@ -205,11 +220,28 @@ export class ClusterListComponent implements OnInit {
     } else if (toolbox) {
       row.toolbox = podState(toolbox);
     }
-    try {
-      row.addon = (await this.vcfa.addon(ns, cluster.name)) ?? null;
-    } catch (e) {
-      row.addonError = message(e);
+    const [settingsRead, clusterAddon] = await Promise.all([
+      this.vcfa.addon(ns, cluster.name).then(
+        (a) => ({ addon: a ?? null }),
+        (e: unknown) => ({ error: message(e) }),
+      ),
+      this.vcfa.clusterAddon(ns, cluster.name).then(
+        (found): ClusterAddonRead => ({ found }),
+        (e: unknown): ClusterAddonRead =>
+          e instanceof ApiError && e.status === 403 ? { forbidden: true } : { error: message(e) },
+      ),
+    ]);
+    if ('error' in settingsRead) {
+      row.addonError = settingsRead.error;
+    } else {
+      row.addon = settingsRead.addon;
     }
+    const image = row.addon
+      ? settings
+        ? imageText(row.addon, cluster, settings.registry)
+        : "Toolbox image unknown: the plugin's settings could not be read."
+      : '';
+    row.addonCell = addonCell(cluster.name, row, clusterAddon, image);
     if (toolbox && typeof toolbox !== 'string' && row.addon && settings) {
       const why = toolboxOutdated(toolbox, row.addon, cluster, settings.registry);
       if (why) {
@@ -222,24 +254,6 @@ export class ClusterListComponent implements OnInit {
     return row;
   }
 
-  /** The add-on cell: installed (with its version), not installed, or unknown. */
-  addonText(r: Row): string {
-    if (r.addon) {
-      return r.addon.addonVersion ? `installed (${r.addon.addonVersion})` : 'installed';
-    }
-    return r.addon === null ? 'not installed' : 'unknown';
-  }
-
-  /** The add-on cell's tooltip: why the add-on is unknown, or the cluster's toolbox image. */
-  addonTitle(r: Row, c: VksCluster): string {
-    if (r.addonError) {
-      return r.addonError;
-    }
-    return r.addon
-      ? `Toolbox image ${r.addon.imageRepository}:${kubernetesMinor(c.version) || '?'}-${VERSION}`
-      : '';
-  }
-
   /** The Open terminal button's tooltip: why it is disabled, or what it does. */
   openTitle(r: Row, c: VksCluster): string {
     if (!c.ready) {
@@ -250,4 +264,96 @@ export class ClusterListComponent implements OnInit {
     }
     return `Open a terminal for ${c.name}`;
   }
+}
+
+/** The image a new toolbox pod for the cluster would pull, as ToolboxPod asks for it. */
+function imageText(addon: AddonSettings, cluster: VksCluster, registry: string): string {
+  try {
+    return `Toolbox image: ${toolboxImage(addon, cluster, registry)}`;
+  } catch (e) {
+    return message(e);
+  }
+}
+
+/**
+ * Whether a ClusterAddon's Ready condition, False, reports a failure rather than an install still
+ * under way: its reason or message says so, or two AddonInstalls conflict over the cluster. VKS
+ * documents the condition types, not their reasons, so this goes by their words.
+ */
+function failed(
+  ready: { reason?: string; message?: string },
+  conditions: { type: string; status: string }[],
+): boolean {
+  return (
+    /fail|error|invalid|conflict/i.test(`${ready.reason ?? ''} ${ready.message ?? ''}`) ||
+    conditions.some((c) => c.type === 'AddonInstallConflict' && c.status === 'True')
+  );
+}
+
+/**
+ * The add-on cell. With the ClusterAddon the user may read: installed (with its version),
+ * installing or failed, from its Ready condition, whose message the tooltip gives. Without it
+ * (403, or none): configured (with its version) if the add-on's settings are there, as they are
+ * before the add-on has finished installing, or not installed. Unknown, with why, if either could
+ * not be read. IMAGE is the toolbox image's line, for a cluster with the add-on's settings.
+ */
+function addonCell(cluster: string, row: Row, read: ClusterAddonRead, image: string): AddonCell {
+  const lines = (...l: (string | undefined)[]) => l.filter((x) => x).join('\n');
+  if (row.addonError) {
+    return { text: 'unknown', title: row.addonError };
+  }
+  if ('error' in read) {
+    return {
+      text: 'unknown',
+      title: lines(`Could not read ClusterAddon ${cluster}-vks-terminal: ${read.error}`, image),
+    };
+  }
+  const version = row.addon?.addonVersion ? ` (${row.addon.addonVersion})` : '';
+  const clusterAddon = 'found' in read ? read.found : undefined;
+  if (!clusterAddon) {
+    if (!row.addon) {
+      return { text: 'not installed', title: '' };
+    }
+    return {
+      text: `configured${version}`,
+      title: lines(
+        image,
+        "The add-on has its settings for this cluster; its ClusterAddon's Ready condition on " +
+          'the Supervisor says whether it has finished installing.',
+      ),
+    };
+  }
+  const conditions = clusterAddon.status?.conditions ?? [];
+  const ready = conditions.find((c) => c.type === 'Ready');
+  const said = ready?.message || ready?.reason;
+  const release = clusterAddon.status?.releaseRef?.name;
+  if (ready?.status === 'True') {
+    if (!row.addon) {
+      return {
+        text: 'unknown',
+        title:
+          `ClusterAddon ${cluster}-vks-terminal is Ready, ` +
+          `but ConfigMap ${cluster}-vks-terminal, with the add-on's settings, is not there.`,
+      };
+    }
+    return { text: `installed${version}`, title: lines(image, release && `Release ${release}`) };
+  }
+  if (ready?.status === 'False' && failed(ready, conditions)) {
+    return {
+      text: 'failed',
+      title: lines(
+        said ?? 'The ClusterAddon is not Ready.',
+        release && `Release ${release}`,
+        image,
+      ),
+    };
+  }
+  return {
+    text: 'installing',
+    title: lines(
+      said ?? 'VKS is installing the add-on on the cluster.',
+      release && `Release ${release}`,
+      image,
+    ),
+  };
 }

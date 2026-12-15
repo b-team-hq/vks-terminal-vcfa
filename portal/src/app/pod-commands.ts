@@ -3,6 +3,9 @@
 // argument splits it, + becomes a space and %XX is decoded. So no argument may hold those
 // characters (Vcfa.execUrl refuses one that does).
 
+/** Where in the pod the shells' sockets are, one per user (shellCommand). */
+const SHELLS = '/tmp/vks-terminal';
+
 /** A user's name made safe for a file name: it names the user's shell in a toolbox pod. */
 export function shellName(user: string): string {
   return (
@@ -30,7 +33,7 @@ export function shellCommand(shell: string, rows: number, cols: number): string[
   const dtach = 'dtach -A "$s" -E -z -r winch bash -l';
   // The indentation shows the script's nesting, so Prettier leaves it alone.
   // prettier-ignore
-  const script = 'd=/tmp/vks-terminal; s="$d/$1"; mkdir -p "$d"; ' +
+  const script = `d=${SHELLS}; ` + 's="$d/$1"; mkdir -p "$d"; ' +
     'if command -v dtach >/dev/null; then ' +
       'if command -v ps >/dev/null; then ps -eo pid=,ppid=,args= | while read -r pid ppid args; do ' +
         'if [ "$ppid" = 0 ]; then if [ "$args" = "dtach -A $s -E -z -r winch bash -l" ]; then kill "$pid"; fi; fi; ' +
@@ -46,14 +49,35 @@ export function shellCommand(shell: string, rows: number, cols: number): string[
   return ['sh', '-c', script, 'vks-terminal', shell, size(rows, 2), size(cols, 10)];
 }
 
+const AUTH = ['/usr/local/bin/vks-terminal-auth'];
+
 /**
  * The command that takes the user's session token on its standard input: `vks-terminal-auth
- * token` (auth/ in this repository; see runExec).
+ * token` (auth/ in this repository; see runExec). The pod keeps ATTACHMENT, the
+ * terminal connection it is for, with the token. It comes in the environment, where a toolbox from an
+ * earlier version, which knows no attachments, does not mind it.
  */
-export const TOKEN_COMMAND = ['/usr/local/bin/vks-terminal-auth', 'token'];
+export function tokenCommand(attachment: string): string[] {
+  return ['env', `VKS_TERMINAL_ATTACHMENT=${attachment}`, ...AUTH, 'token'];
+}
+
+/**
+ * The command that removes what FORGET_COMMAND does once the connection ATTACHMENT to SHELL ended,
+ * unless the shell still runs, or another tab has given the pod a token since: `vks-terminal-auth
+ * release`, which prints "removed" or "kept". A toolbox from an earlier version does not have it, and refuses.
+ */
+export function releaseCommand(attachment: string, shell: string): string[] {
+  return [
+    'env',
+    `VKS_TERMINAL_ATTACHMENT=${attachment}`,
+    `VKS_TERMINAL_SHELL=${SHELLS}/${shell}`,
+    ...AUTH,
+    'release',
+  ];
+}
 
 /**
  * The command that removes the user's session token, and the cluster certificate made from it,
  * from the pod: `vks-terminal-auth forget`.
  */
-export const FORGET_COMMAND = ['/usr/local/bin/vks-terminal-auth', 'forget'];
+export const FORGET_COMMAND = [...AUTH, 'forget'];

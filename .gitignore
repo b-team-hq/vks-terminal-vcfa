@@ -6,3 +6,4 @@
 # Portal dependencies and Angular's build cache (npm ci and npm run build run in portal/).
 /portal/node_modules/
 /portal/.angular/
+__pycache__/
