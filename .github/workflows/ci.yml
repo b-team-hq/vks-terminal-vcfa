@@ -134,9 +134,11 @@ jobs:
       - name: Install the locked dependencies
         run: npm ci
       - name: Check the formatting
-        run: node_modules/.bin/prettier --check src zip.mjs webpack.config.js
+        run: node_modules/.bin/prettier --check src test zip.mjs webpack.config.js
       - name: Build the plugin zip
         run: npm run build
+      - name: Test the page (in the runner's Chrome)
+        run: npm test
       - name: Summary
         run: |
           { echo '### Portal plugin'; echo '```'; sha256sum dist/*.zip; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -213,6 +215,10 @@ jobs:
             grep -q 'End of the common part' <(common "$f")
             diff <(common "$f") <(common "../portal/${f/addon/plugin}")
           done
+      - name: Check the cluster's role bindings
+        run: |
+          shellcheck test-rbac
+          ./test-rbac
       - name: Render this version, the Supervisor's registration and the Supervisor Service
         run: |
           make render DOMAIN=example.com PULL=registry.example.com

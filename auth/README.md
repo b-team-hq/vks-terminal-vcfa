@@ -44,6 +44,7 @@ other part.
 | --- | --- | --- |
 | `credential` | kubectl, for context `portal:<cluster>` | Prints a client certificate for the cluster, in the user's name and groups, from VCF Automation and the cluster's Pinniped Concierge; cached while more than a minute of it is left |
 | `forget` | The page, over exec | Removes the portal session token and the cached cluster certificate |
+| `release` | The page, over exec, when the terminal's shell ended | As `forget`, unless the shell (`$VKS_TERMINAL_SHELL`, its socket) still runs or another tab (`$VKS_TERMINAL_ATTACHMENT`) has saved a token since; prints `removed` or `kept` |
 | `setup` | The pod's start | Writes the kubectl contexts `portal:<cluster>` and `portal:<vSphere Namespace>`, unless a kubeconfig exists |
 | `status` | The user | Says how long the session and the cached certificate are valid, printing neither |
 | `token` | The page, over exec | Saves the portal session token, one line of at most 64 KiB on standard input |
@@ -55,7 +56,7 @@ other part.
 | --- | --- | --- |
 | The pod's settings, written by the page ([the keys](../docs/architecture.md#what-the-page-and-the-image-expect-of-each-other)) | `/opt/vks-terminal/vks-terminal.env` | `$VKS_TERMINAL_ENV` |
 | The cluster's CA | `cluster-ca.crt` next to the settings | |
-| The state: `portal-token`, `cluster-credential.json` (mode 600) | `/var/lib/vks-terminal` | `$VKS_TERMINAL_STATE` |
+| The state: `portal-token`, `portal-attachment`, `cluster-credential.json` (mode 600) | `/var/lib/vks-terminal` | `$VKS_TERMINAL_STATE` |
 | The kubeconfig `setup` writes (mode 600) | The file `kubectl config` would write | `$KUBECONFIG` |
 
 ## Code
