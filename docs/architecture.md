@@ -18,7 +18,11 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
 1. **The page lists clusters.** vSphere Namespaces come from the CCI API. Clusters
    (`cluster.x-k8s.io`) and the user's toolbox pods come from each vSphere Namespace's Kubernetes
    API, through VCF Automation's proxy (`/proxy/k8s/namespaces/<urn>`). For each cluster the page
-   reads ConfigMap `<cluster>-vks-terminal`; a cluster without it gets no terminal.
+   reads ConfigMap `<cluster>-vks-terminal`; a cluster without it gets no terminal. Where the user
+   may read it, the page also reads the cluster's ClusterAddon `<cluster>-vks-terminal`
+   (`addons.kubernetes.vmware.com/v1alpha1`) and shows its Ready condition as *installed*,
+   *installing* or *failed*; on a 403, or with none, it shows *configured*, since the ConfigMap does
+   not say whether the add-on has finished installing. The page asks for no right to read it.
 2. **The page creates the toolbox pod**, the first time the user opens that cluster, as the
    signed-in user: vSphere Pod `<cluster>-toolbox-<user>` and a ConfigMap of the same name with the
    pod's settings. The image is the add-on's `imageRepository`, tagged with the cluster's

@@ -1,6 +1,6 @@
 // The parts of the Kubernetes objects the page reads: from the CCI API (vSphere Namespaces and
-// projects) and from each vSphere Namespace's Kubernetes API (clusters, pods, Secrets and
-// ConfigMaps).
+// projects) and from each vSphere Namespace's Kubernetes API (clusters, ClusterAddons, pods,
+// Secrets and ConfigMaps).
 
 export interface Meta {
   name: string;
@@ -55,4 +55,15 @@ export interface PodObject {
 /** A Secret or a ConfigMap: its data, by key (base64 in a Secret). */
 export interface DataObject {
   data?: Record<string, string>;
+}
+/**
+ * A cluster's ClusterAddon on the Supervisor (addons.kubernetes.vmware.com/v1alpha1): where VKS
+ * reports whether an add-on has finished installing on the cluster.
+ */
+export interface ClusterAddonObject {
+  metadata: Meta;
+  status?: {
+    conditions?: { type: string; status: string; reason?: string; message?: string }[];
+    releaseRef?: { name?: string; namespace?: string };
+  };
 }
