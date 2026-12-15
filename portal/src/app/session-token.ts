@@ -2,9 +2,10 @@
 // token to the pod's `vks-terminal-auth token` (on its standard input, never in the address), when
 // the terminal connects and whenever the portal has renewed the token since. When the user leaves
 // the page, signs the toolbox out or stops typing, the page has the pod forget it
-// (`vks-terminal-auth forget`). If that cannot run (the tab was closed, the connection is gone), the
+// (`vks-terminal-auth forget`); when the user's shell ends, unless another tab has taken over
+// (`vks-terminal-auth release`). If that cannot run (the tab was closed, the connection is gone), the
 // pod keeps the last token it was given until that expires (an hour at most).
-import { FORGET_COMMAND, TOKEN_COMMAND } from './pod-commands';
+import { FORGET_COMMAND, releaseCommand, tokenCommand } from './pod-commands';
 import { runExec } from './pod-exec';
 import { type Vcfa, type VsphereNamespace, message } from './vcfa';
 
@@ -45,6 +46,23 @@ export class SessionTokenRelay {
     await runExec(this.vcfa.execUrl(ns, name, FORGET_COMMAND, { tty: false }), '', 15_000);
   }
 
+  /**
+   * As forget(), for a terminal whose shell ended: only what connection ATTACHMENT, or an earlier
+   * one of this tab, gave the pod. Resolves to whether the pod kept it, because SHELL still runs or
+   * another tab has given the pod a token since.
+   */
+  async release(
+    ns: VsphereNamespace,
+    name: string,
+    attachment: string,
+    shell: string,
+  ): Promise<boolean> {
+    this.reset();
+    await this.inflight;
+    const url = this.vcfa.execUrl(ns, name, releaseCommand(attachment, shell), { tty: false });
+    return (await runExec(url, '', 15_000)).trim() === 'kept';
+  }
+
   /** Forgets which token the pod has and which it refused, for a new connection. */
   reset(): void {
     this.tokenSent = '';
@@ -55,11 +73,12 @@ export class SessionTokenRelay {
    * Gives toolbox pod NAME the user's current session token, unless it has it already. A token
    * that expires within renewMs is renewed through the portal first. CURRENT says whether the
    * connection this is for is still the page's current one; VERIFY throws unless the pod is still
-   * the toolbox that was checked.
+   * the toolbox that was checked. ATTACHMENT names that connection to the pod (see release).
    */
   send(
     ns: VsphereNamespace,
     name: string,
+    attachment: string,
     renewMs: number,
     current: () => boolean,
     verify: () => Promise<void>,
@@ -68,7 +87,7 @@ export class SessionTokenRelay {
       return this.inflight;
     }
     this.tokenBusy = true;
-    this.inflight = this.sendNow(ns, name, renewMs, current, verify);
+    this.inflight = this.sendNow(ns, name, attachment, renewMs, current, verify);
     return this.inflight;
   }
 
@@ -76,6 +95,7 @@ export class SessionTokenRelay {
   private async sendNow(
     ns: VsphereNamespace,
     name: string,
+    attachment: string,
     renewMs: number,
     current: () => boolean,
     verify: () => Promise<void>,
@@ -93,7 +113,8 @@ export class SessionTokenRelay {
       }
       // The pod must still be the toolbox that was checked (ToolboxPod.verify), every time.
       await verify();
-      await runExec(this.vcfa.execUrl(ns, name, TOKEN_COMMAND, { tty: false }), `${token}\n`);
+      const url = this.vcfa.execUrl(ns, name, tokenCommand(attachment), { tty: false });
+      await runExec(url, `${token}\n`);
       if (current()) {
         this.tokenSent = token;
         this.report('');
