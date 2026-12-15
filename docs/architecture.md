@@ -66,8 +66,8 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
   one.
 - **Locked down.** It runs as the image's user (1000), without privileges or capabilities, on a
   read-only root filesystem, with three emptyDir volumes: `/var/lib/vks-terminal` (in memory, 16
-  MiB, so the session token and the cluster certificate never reach a disk), `/home/toolbox` and
-  `/tmp`. It gets no service account token and no service environment variables
+  MiB, so the session token and the cluster certificate never reach a disk), `/home/toolbox` (2
+  GiB) and `/tmp` (1 GiB), the sizes VKS Terminal for vCenter's pods have. It gets no service account token and no service environment variables
   (`automountServiceAccountToken` and `enableServiceLinks` are false), so kubectl has no
   credential but the user's to fall back on.
 - **No reservations.** Its 2 CPUs, 2 GiB of memory and 4 GiB of disk are limits, with zero CPU and
@@ -157,6 +157,36 @@ and Kubernetes version, and a pointer to `toolbox-info`, which describes the too
 JSON: the cluster, kubectl's contexts, and the CLIs with their versions
 ([toolbox-info](toolbox.md#toolbox-info)).
 
+## Uploads
+
+**Upload files**, or files dropped on the terminal, go to `vks-terminal-files put`
+([`auth/cmd/vks-terminal-files`](../auth/cmd/vks-terminal-files/main.go)) over an exec websocket of
+its own, as the user, like every other command the page runs. The page first checks the pod again
+(`ToolboxPod.verify`, as before it passes the session token), so a pod someone else made never
+gets a file, and asks the pod once whether it has the program (`vks-terminal-files --version`).
+
+The command takes nothing in its arguments, which VCF Automation's proxy would mangle. Standard
+input carries a header, one line of JSON (`{"dir": …, "replace": …, "files": [{"name": …, "size":
+…}]}`), then the files' bytes one after another, exactly as many as the header says, since the
+exec cannot close standard input. It answers on standard output, a line of JSON each time:
+`ready` (send the bytes), `done` with the files saved, or an `error` with a `code`: `exists` (the
+page asks, then sends the upload again with `replace`), `space`, `name`, `bad`, `stopped` or
+`write`. With `"check": true` in the header it only checks, answers at once and reads no bytes:
+VKS Terminal for vCenter's server asks that before it takes a file from the browser. The page
+reads each file from disk in 64 KiB pieces and waits whenever the browser holds more than 1 MiB
+unsent, so a file of any size never sits whole in memory, and the progress bar follows what has
+gone out.
+
+In the pod, every path goes through an `os.Root` on the home folder: no name, `..` or symlink
+reaches outside it. A name is one file name (no `/`, not `.` or `..`, no control characters, at
+most 255 bytes); the folder is relative to the home folder, and missing folders are made. Before
+the first byte it checks that the files fit, in the volume's free space and in what is left of the
+home folder's 2 GiB limit (Kubernetes evicts a pod whose emptyDir outgrows its limit). Each file is
+written under a temporary name in its folder, synced, then given its name: a rename with
+`replace`, otherwise a hard link, which fails rather than replace a file someone made meanwhile.
+A file cut short, or no byte for two minutes, removes the unfinished file; files finished before
+it stay.
+
 ## The session token
 
 - **The page keeps it current.** While the terminal is connected, the page gives the pod's
@@ -227,9 +257,10 @@ between versions.
 | Settings | `/opt/vks-terminal/vks-terminal.env` (`$VKS_TERMINAL_ENV`), from the page's ConfigMap: `KEY='value'` lines, read and never run, values only of `A-Z a-z 0-9 . _ : / @ + -` |
 | Settings keys | `VCFA_URL` (https), `ORG`, `PROJECT`, `NAMESPACE`, `NAMESPACE_ENDPOINT` (`/proxy/k8s/namespaces/…`), `CLUSTER`, `CLUSTER_UID`, `CLUSTER_SERVER` (https); optional `PINNIPED_AUTHENTICATOR` (default `tm-vks-jwt-authenticator`) |
 | CAs | `ca.crt` (VCF Automation's, optional) and `cluster-ca.crt` next to the settings |
-| Writable volumes | `/home/toolbox`, `/tmp`, `/var/lib/vks-terminal` (`$VKS_TERMINAL_STATE`) |
+| Writable volumes | `/home/toolbox` (2 GiB), `/tmp` (1 GiB), `/var/lib/vks-terminal` (`$VKS_TERMINAL_STATE`) |
 | Start | `vks-terminal: ready` or `vks-terminal: install failed` in the log |
 | Shell | `vks-terminal-shell USER ROWS COLS`: `bash -l` under `dtach`, socket `/tmp/vks-terminal/USER`. Pages for toolboxes without it run a script with `dtach`, `ps`, `setsid` and `stty` |
+| Upload | `vks-terminal-files put`: a JSON header line, then the files' bytes, on standard input; JSON lines on standard output ([Uploads](#uploads)). `vks-terminal-files --version` tells whether a toolbox has it |
 | Token | `vks-terminal-auth token`, one line on standard input, for the connection in `$VKS_TERMINAL_ATTACHMENT` (`<tab>.<number>`); `vks-terminal-auth forget` removes it; `vks-terminal-auth release`, with the same variable and the shell's socket in `$VKS_TERMINAL_SHELL`, removes it or not, and prints `removed` or `kept` |
 
 ## The menu entry

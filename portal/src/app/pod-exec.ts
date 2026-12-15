@@ -207,3 +207,194 @@ export class ExecSession {
     this.ws.close();
   }
 }
+
+/** An upload's header, the first line vks-terminal-files put reads (auth/internal/upload). */
+export interface UploadHeader {
+  /** The folder, relative to the home folder ('' for the home folder itself). */
+  dir: string;
+  /** Replace existing files of the same names. */
+  replace: boolean;
+  files: { name: string; size: number }[];
+}
+
+/** A line vks-terminal-files put answers with. */
+export interface UploadAnswer {
+  ready?: boolean;
+  done?: boolean;
+  error?: string;
+  /** bad, name, exists, space, stopped or write; the page adds cancelled and connection. */
+  code?: string;
+  exists?: string[];
+  free?: number;
+  need?: number;
+  saved?: string[];
+}
+
+export class UploadError extends Error {
+  constructor(readonly answer: UploadAnswer) {
+    super(answer.error || 'the upload failed');
+  }
+}
+
+/** Each stdin frame of an upload carries at most this much. */
+const UPLOAD_FRAME = 64 * 1024;
+/** Wait for the browser to send what it holds before giving it more than this. */
+const UPLOAD_BUFFER = 1024 * 1024;
+/** After the last byte, wait this long for the pod to say the files are in place. */
+const UPLOAD_FINISH_MS = 120_000;
+
+/**
+ * Uploads FILES (in the order of HEADER's files) with `vks-terminal-files put` over the exec
+ * websocket URL: the header line, then, once the pod answers that it is ready, every file's bytes,
+ * read from disk a piece at a time, so a file of any size never sits whole in memory. PROGRESS gets
+ * the bytes the browser has sent so far and the total. Resolves to the pod's last answer (done,
+ * with the files saved), or rejects with an UploadError: the pod's refusal (exists, space, name…),
+ * or code cancelled (SIGNAL) or connection. Standard input is never closed (see runExec): the
+ * header says how many bytes to read.
+ */
+export function uploadExec(
+  url: string,
+  header: UploadHeader,
+  files: Blob[],
+  progress: (sent: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<UploadAnswer> {
+  const total = header.files.reduce((n, f) => n + f.size, 0);
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, ['v4.channel.k8s.io']);
+    ws.binaryType = 'arraybuffer';
+    const decoder = new TextDecoder();
+    let line = '';
+    let stderr = '';
+    let last: UploadAnswer | undefined;
+    let pumping = false;
+    let settled = false;
+    let finishTimer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (error?: UploadError) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(finishTimer);
+      signal?.removeEventListener('abort', aborted);
+      ws.onclose = null;
+      ws.close();
+      if (error) {
+        reject(error);
+      } else {
+        resolve(last ?? {});
+      }
+    };
+    const aborted = () =>
+      settle(new UploadError({ code: 'cancelled', error: 'Upload cancelled', saved: last?.saved }));
+    if (signal?.aborted) {
+      aborted();
+      return;
+    }
+    signal?.addEventListener('abort', aborted);
+
+    const answer = (a: UploadAnswer) => {
+      last = a;
+      if (a.error) {
+        settle(new UploadError(a));
+      } else if (a.done) {
+        progress(total, total);
+        settle();
+      } else if (a.ready && !pumping) {
+        pumping = true;
+        void pump();
+      }
+    };
+
+    const pump = async () => {
+      let sent = 0;
+      try {
+        for (const file of files) {
+          const reader = file.stream().getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) {
+              break;
+            }
+            for (let at = 0; at < value.length; at += UPLOAD_FRAME) {
+              while (ws.bufferedAmount > UPLOAD_BUFFER && !settled) {
+                progress(sent - ws.bufferedAmount, total);
+                await new Promise((r) => setTimeout(r, 20));
+              }
+              if (settled) {
+                await reader.cancel();
+                return;
+              }
+              const piece = value.subarray(at, at + UPLOAD_FRAME);
+              ws.send(frame(STDIN, piece));
+              sent += piece.length;
+            }
+            progress(sent - ws.bufferedAmount, total);
+          }
+        }
+        // Everything is with the browser: report until it has gone out, then wait for the pod.
+        while (ws.bufferedAmount > 0 && !settled) {
+          progress(sent - ws.bufferedAmount, total);
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        finishTimer = setTimeout(
+          () =>
+            settle(
+              new UploadError({
+                code: 'connection',
+                error: `the toolbox pod did not confirm the upload in ${UPLOAD_FINISH_MS / 1000} seconds`,
+              }),
+            ),
+          UPLOAD_FINISH_MS,
+        );
+      } catch (e) {
+        settle(
+          new UploadError({
+            code: 'read',
+            error: `cannot read the file: ${e instanceof Error ? e.message : String(e)}`,
+          }),
+        );
+      }
+    };
+
+    ws.onopen = () => ws.send(frame(STDIN, encoder.encode(JSON.stringify(header) + '\n')));
+    ws.onmessage = (ev: MessageEvent<ArrayBuffer | string>) => {
+      const bytes = bytesOf(ev.data);
+      const payload = bytes.subarray(1);
+      if (bytes[0] === STDOUT) {
+        line += decoder.decode(payload, { stream: true });
+        let nl: number;
+        while ((nl = line.indexOf('\n')) >= 0) {
+          const text = line.slice(0, nl).trim();
+          line = line.slice(nl + 1);
+          if (text) {
+            try {
+              answer(JSON.parse(text) as UploadAnswer);
+            } catch {
+              stderr += text + '\n';
+            }
+          }
+        }
+      } else if (bytes[0] === STDERR && stderr.length < 4000) {
+        stderr += decoder.decode(payload);
+      } else if (bytes[0] === STATUS && !last) {
+        // It ended without an answer: the program is missing, or failed to start.
+        const said =
+          stderr.trim().split('\n').pop() || statusText(payload).replace(/^Session ended:? ?/, '');
+        settle(
+          new UploadError({ code: 'connection', error: said || 'the toolbox pod did not answer' }),
+        );
+      }
+    };
+    ws.onclose = (ev: CloseEvent) => {
+      ws.onclose = null;
+      settle(
+        new UploadError({
+          code: 'connection',
+          error: `the connection to the toolbox pod closed (${ev.code})`,
+          saved: last?.saved,
+        }),
+      );
+    };
+  });
+}

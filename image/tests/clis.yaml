@@ -60,6 +60,9 @@ command:
   vks-terminal-shell:
     exec: vks-terminal-shell --version
     exit-status: 0
+  vks-terminal-files:
+    exec: vks-terminal-files --version
+    exit-status: 0
   jq:
     exec: jq --version
     exit-status: 0

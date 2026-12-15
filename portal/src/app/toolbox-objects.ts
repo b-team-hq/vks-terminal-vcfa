@@ -34,6 +34,12 @@ export const IDLE_KEY = 'toolbox-idle.env';
 export const READY_LINE = 'vks-terminal: ready';
 export const FAILED_LINE = 'vks-terminal: install failed';
 
+/**
+ * The size limit of a toolbox's home folder: vks-terminal-files (auth/internal/upload HomeLimit)
+ * counts uploads against it, and VKS Terminal for vCenter's pods have the same.
+ */
+export const HOME_LIMIT = '2Gi';
+
 async function sha256Prefix(text: string): Promise<string> {
   const digest = new Uint8Array(
     await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)),
@@ -248,10 +254,11 @@ export function toolboxObjects(o: {
   }
   const configMap = { apiVersion: 'v1', kind: 'ConfigMap', metadata, data };
   // The state volume (the session token and the cluster certificate) is in memory, never on the
-  // pod's disk.
-  const writable = (n: string, memory?: boolean) => ({
+  // pod's disk. The others have the size limits of VKS Terminal for vCenter's pods: uploads
+  // (vks-terminal-files) check what is left of the home folder's before they write.
+  const writable = (n: string, memory?: boolean, sizeLimit?: string) => ({
     name: n,
-    emptyDir: memory ? { medium: 'Memory', sizeLimit: '16Mi' } : {},
+    emptyDir: memory ? { medium: 'Memory', sizeLimit: '16Mi' } : sizeLimit ? { sizeLimit } : {},
   });
   // A vSphere Pod's size is its limits; CPU and memory requests would become vSphere reservations.
   // The image's user (toolbox, 1000) without privileges, on a read-only root filesystem: the
@@ -298,7 +305,7 @@ export function toolboxObjects(o: {
       volumes: toolboxVolumes(name).map((v) =>
         v.configMap
           ? { name: v.name, configMap: { name: v.configMap, defaultMode: 0o444 } }
-          : writable(v.name, v.memory),
+          : writable(v.name, v.memory, v.sizeLimit),
       ),
     },
   };
@@ -326,12 +333,13 @@ export function toolboxEndedUnused(pod: PodObject): boolean {
 /** The volumes of a toolbox pod named NAME, and where its container mounts them. */
 function toolboxVolumes(
   name: string,
-): { name: string; mountPath: string; configMap?: string; memory?: boolean }[] {
+): { name: string; mountPath: string; configMap?: string; memory?: boolean; sizeLimit?: string }[] {
   return [
     { name: 'settings', mountPath: '/opt/vks-terminal', configMap: name },
     { name: 'state', mountPath: '/var/lib/vks-terminal', memory: true },
-    { name: 'home', mountPath: '/home/toolbox' },
-    { name: 'tmp', mountPath: '/tmp' },
+    // HOME_LIMIT is vks-terminal-files's HomeLimit.
+    { name: 'home', mountPath: '/home/toolbox', sizeLimit: HOME_LIMIT },
+    { name: 'tmp', mountPath: '/tmp', sizeLimit: '1Gi' },
   ];
 }
 
