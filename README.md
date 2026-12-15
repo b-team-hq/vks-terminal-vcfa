@@ -90,8 +90,10 @@ without ghcr.io, from a copy of a release on a private registry, see [docs/air-g
 ## Open a terminal
 
 1. In the tenant portal, open **VKS Terminal**, at the top of Build & Deploy > Services.
-2. Find the cluster. Its **vks-terminal add-on** column must say *installed*. If not, the cluster
-   may be new (give it a few minutes), labelled `vks-terminal=disabled`, or need
+2. Find the cluster. Its **vks-terminal add-on** column must say *installed* or *configured*
+   (*configured* when you may not read the cluster's ClusterAddon, which says whether the add-on
+   has finished installing). *installing* means give it a few minutes; *failed* has VKS's reason in
+   its tooltip. *not installed* means the cluster is labelled `vks-terminal=disabled` or needs
    [turning on](addon/README.md#turn-it-on-for-a-cluster).
 3. Click **Open terminal**. The first time, the page creates your toolbox pod, which takes a few
    seconds.
