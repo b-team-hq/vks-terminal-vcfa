@@ -2,7 +2,8 @@
 # clis/), tagged with it and VKS Terminal's version (../VERSION), such as vks-terminal:1.36-0.7.0.
 #
 #   make                build vks-terminal-auth (../auth), then every image with it; each image
-#                       also builds and tests toolbox-info and vks-terminal-kubeconfig
+#                       also builds and tests toolbox-info, vks-terminal-kubeconfig and
+#                       vks-terminal-shell (../auth/cmd/vks-terminal-shell)
 #   make test           start each image as a VKS Terminal pod starts it, and check it (tests/run)
 #   make 1.36           build one image; make test-1.36 tests it
 #
@@ -20,7 +21,8 @@ REPOSITORY ?= vks-terminal
 KUBERNETES ?= $(sort $(notdir $(wildcard clis/[0-9]*)))
 JOBS ?= 1
 VERSION := $(shell cat ../VERSION)
-# Go, for toolbox-info and vks-terminal-kubeconfig: the image ../auth builds with, pinned there.
+# Go, for toolbox-info, vks-terminal-kubeconfig and vks-terminal-shell: the image ../auth builds
+# with, pinned there.
 GO_IMAGE := $(shell sed -n 's/^GO_IMAGE := //p' ../auth/Makefile)
 
 # Without AUTH_IMAGE, the images carry vks-terminal-auth built from this checkout.
@@ -47,6 +49,7 @@ auth:
 # the first one's build.
 $(BUILDS): $(AUTH)
 	podman build --platform linux/amd64 --timestamp 0 --jobs $(JOBS) --build-arg AUTH_IMAGE=$(AUTH_IMAGE) \
+	  --build-context auth-source=../auth \
 	  --build-arg GO_IMAGE=$(GO_IMAGE) --build-arg VERSION=$(VERSION) --build-arg KUBERNETES=$@ \
 	  -t $(REPOSITORY):$@-$(VERSION) .
 

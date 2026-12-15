@@ -144,7 +144,15 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
   /** Why the shell ended, if it has: what is left to do is cleanUp. */
   private ended = '';
   /** What the current connection was made for, to make it again at another size. */
-  private link?: { run: number; ns: VsphereNamespace; name: string; shell: string; size: string };
+  private link?: {
+    run: number;
+    ns: VsphereNamespace;
+    name: string;
+    shell: string;
+    /** The pod has vks-terminal-shell (shellCommand). */
+    helper: boolean;
+    size: string;
+  };
   /** The toolbox pod of the current run, checked before each session token it gets. */
   private toolbox?: ToolboxPod;
   private resizeTimer?: ReturnType<typeof setTimeout>;
@@ -429,7 +437,9 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
       this.toolbox = pod;
       this.ended = '';
       this.held.set(true);
-      this.connect(run, ns, pod.name, shellName(pod.user));
+      const helper = await pod.hasShell();
+      progress.alive();
+      this.connect(run, ns, pod.name, shellName(pod.user), helper);
       void this.sessionToken.send(
         ns,
         pod.name,
@@ -456,11 +466,19 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  private connect(run: number, ns: VsphereNamespace, name: string, shell: string): void {
+  private connect(
+    run: number,
+    ns: VsphereNamespace,
+    name: string,
+    shell: string,
+    helper: boolean,
+  ): void {
     this.refit();
     const { rows, cols } = this.term;
-    this.link = { run, ns, name, shell, size: `${rows}x${cols}` };
-    const url = this.vcfa.execUrl(ns, name, shellCommand(shell, rows, cols), { tty: true });
+    this.link = { run, ns, name, shell, helper, size: `${rows}x${cols}` };
+    const url = this.vcfa.execUrl(ns, name, shellCommand(shell, rows, cols, helper), {
+      tty: true,
+    });
     this.session = new ExecSession(url, this.term, {
       open: () => {
         if (run === this.run) {
@@ -523,7 +541,7 @@ export class TerminalViewComponent implements AfterViewInit, OnDestroy {
         return;
       }
       this.session?.close();
-      this.connect(l.run, l.ns, l.name, l.shell);
+      this.connect(l.run, l.ns, l.name, l.shell, l.helper);
     }, RESIZE_SETTLE_MS);
   }
 

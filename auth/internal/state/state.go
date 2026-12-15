@@ -16,14 +16,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
+	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/dtach"
 	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/kubectl"
 	"github.com/b-team-hq/vks-terminal-vcfa/auth/internal/safefile"
 )
@@ -106,12 +105,8 @@ func (d Dir) Release(attachment, shell string) (kept bool, err error) {
 		return false, err
 	}
 	defer unlock()
-	if shell != "" {
-		// dtach removes the socket when the shell ends; one left behind by a crash refuses.
-		if c, err := net.DialTimeout("unix", shell, 2*time.Second); err == nil {
-			c.Close()
-			return true, nil
-		}
+	if shell != "" && dtach.Live(shell) {
+		return true, nil
 	}
 	if _, err := os.Stat(d.TokenFile()); err == nil {
 		b, err := os.ReadFile(d.attachmentFile())
