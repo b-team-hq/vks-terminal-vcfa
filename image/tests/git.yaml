@@ -1,0 +1,37 @@
+# git and ssh, for getting work into and out of a toolbox (docs/toolbox.md). The pod in these tests
+# has no network, so git works with repositories in /tmp.
+command:
+  git's credential cache keeps secrets in memory, and git trusts the toolbox's CAs:
+    exec: >-
+      [ "$(git config --system credential.helper)" = "cache --timeout=900" ] &&
+      [ "$(git config --system http.sslCAInfo)" = "$SSL_CERT_FILE" ]
+    exit-status: 0
+  git clones, commits and pushes, without a warning:
+    exec: >-
+      bash -c 'set -e; d=$(mktemp -d); cd "$d"; c="-c user.name=Toolbox -c user.email=toolbox@example.com";
+      git init -q -b main work 2>&1; cd work; echo hello > file; git add file; git $c commit -q -m first;
+      git clone -q --bare . "$d/remote.git" 2>&1; echo again >> file; git $c commit -q -am second;
+      git push -q "$d/remote.git" main 2>&1; git clone -q "$d/remote.git" "$d/again" 2>&1;
+      git -C "$d/again" log --format=%s; rm -rf "$d"'
+    exit-status: 0
+    stdout:
+      - second
+      - first
+      - "!warning"
+  git's credential cache gives back what it was given, and writes nothing to the home folder:
+    exec: >-
+      bash -c 'set -e; printf "protocol=https\nhost=git.example.com\nusername=me\npassword=s3cret\n\n" | git credential approve;
+      printf "protocol=https\nhost=git.example.com\n\n" | git credential fill;
+      git credential-cache exit; [ ! -e ~/.git-credentials ]'
+    exit-status: 0
+    stdout:
+      - password=s3cret
+  ssh-keygen, ssh-agent and ssh-add work, and ssh reads its settings:
+    exec: >-
+      bash -c 'set -e; d=$(mktemp -d); ssh-keygen -q -t ed25519 -N "" -C test -f "$d/key";
+      eval "$(ssh-agent -s)" >/dev/null; ssh-add -q "$d/key"; ssh-add -l; ssh-agent -k >/dev/null;
+      ssh -G git.example.com | grep -x "hostname git.example.com"; rm -rf "$d"'
+    exit-status: 0
+    stdout:
+      - "ED25519"
+      - "hostname git.example.com"

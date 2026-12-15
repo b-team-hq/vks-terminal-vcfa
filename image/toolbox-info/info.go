@@ -187,7 +187,7 @@ var cliGroups = map[string]string{
 
 // ubuntuTools are the commands from Ubuntu packages that toolbox-info lists, by package. The
 // image build records no version for them; their dpkg records have it.
-var ubuntuTools = map[string]string{"jq": "jq", "vi": "vim-tiny"}
+var ubuntuTools = map[string]string{"git": "git", "jq": "jq", "ssh": "openssh-client", "vi": "vim-tiny"}
 
 // clis lists every CLI with its version, in groups, each in name order.
 func (e env) clis() object {

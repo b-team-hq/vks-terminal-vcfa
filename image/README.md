@@ -47,6 +47,7 @@ from inside:
 | [`tests/clis.yaml`](tests/clis.yaml) | Every CLI runs, and kubectl is the tag's version |
 | [`tests/licenses.yaml`](tests/licenses.yaml) | VKS Terminal's licence and notice, every CLI's licence, and the Ubuntu packages' copyright files |
 | [`tests/scanners.yaml`](tests/scanners.yaml) | The dpkg records scanners read |
+| [`tests/git.yaml`](tests/git.yaml) | git clones, commits and pushes, its credential cache stays in memory, and ssh's agent and keys work |
 | [`tests/shell.yaml`](tests/shell.yaml) | What a user's shell needs and shows: the login shell's first lines, `toolbox-info`, bash completion, and the commands the page's shell command uses |
 | [`tests/start.yaml`](tests/start.yaml) | What `toolbox-start` leaves: the CA bundle, kubectl's context, the environment, and that the image is for its tag's Kubernetes version |
 

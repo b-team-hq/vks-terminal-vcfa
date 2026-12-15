@@ -38,7 +38,7 @@ CLUSTER_SERVER='https://192.0.2.10:6443'
 `
 
 // pod makes a toolbox as a VKS Terminal pod has it: settings, a kubeconfig, the versions the build
-// recorded and the dpkg records of jq and vim-tiny.
+// recorded and the dpkg records of git, jq, openssh-client and vim-tiny.
 func pod(t *testing.T) env {
 	t.Helper()
 	dir := t.TempDir()
@@ -58,6 +58,8 @@ func pod(t *testing.T) env {
 	}
 	write("dpkg/jq", "Package: jq\nVersion: 1.7.1-3ubuntu0.24.04.1\nArchitecture: amd64\n")
 	write("dpkg/vim-tiny", "Package: vim-tiny\nVersion: 2:9.1.0016-1ubuntu7.9\n")
+	write("dpkg/git", "Package: git\nVersion: 1:2.43.0-1ubuntu7.3\n")
+	write("dpkg/openssh-client", "Package: openssh-client\nVersion: 1:9.6p1-3ubuntu13.20\n")
 	return env{
 		kubernetes:  "1.36",
 		settings:    write("vks-terminal.env", podSettings),
@@ -110,8 +112,10 @@ clis:
   addOns:
     istioctl: 1.30.0
   tools:
+    git: 2.43.0
     helm: 4.3.3
     jq: 1.7.1
+    ssh: 9.6p1
     vi: 9.1.0016
     vks-terminal-auth: 0.7.0
     yq: 4.54.3
@@ -147,8 +151,8 @@ func TestJSON(t *testing.T) {
 		"clis": map[string]any{
 			"kubernetes": map[string]any{"antctl": "2.4.1", "kubectl": "1.36.8"},
 			"addOns":     map[string]any{"istioctl": "1.30.0"},
-			"tools": map[string]any{"helm": "4.3.3", "jq": "1.7.1", "vi": "9.1.0016",
-				"vks-terminal-auth": "0.7.0", "yq": "4.54.3"},
+			"tools": map[string]any{"git": "2.43.0", "helm": "4.3.3", "jq": "1.7.1", "ssh": "9.6p1",
+				"vi": "9.1.0016", "vks-terminal-auth": "0.7.0", "yq": "4.54.3"},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {

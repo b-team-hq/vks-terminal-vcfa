@@ -8,3 +8,4 @@ gossfile:
   clis.yaml: {}
   scanners.yaml: {}
   licenses.yaml: {}
+  git.yaml: {}

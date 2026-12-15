@@ -57,16 +57,25 @@ RUN echo "${RELEASES_SHA256}  /build/releases.tgz" | sha256sum -c - \
  && mkdir /build/releases && tar -xzf /build/releases.tgz -C /build/releases --strip-components=1
 # Our own slice definitions, for the packages chisel-releases does not define (dtach, bash-completion).
 COPY os/slices/ /build/releases/slices/
+# git and openssh-client are chisel-releases' slices: git with HTTPS remotes (libcurl), and ssh, scp,
+# ssh-agent and ssh-keygen for SSH remotes. git's shell-script commands (git submodule among them)
+# are not in the slices.
 RUN mkdir /rootfs && chisel cut --release /build/releases --root /rootfs \
       base-files_base base-files_release-info base-files_chisel base-passwd_data \
       libc6_libs libc-bin_locale ca-certificates_data \
       bash_bins bash_config dash_bins coreutils_bins grep_bins sed_bins gawk_bins findutils_bins \
       diffutils_bins tar_bins gzip_bins procps_bins util-linux_process \
       jq_bins less_bins vim-tiny_bins vim-tiny_config ncurses-base_terminfo \
-      dtach_bins bash-completion_scripts
+      dtach_bins bash-completion_scripts \
+      git_bins git_http-support openssh-client_bins openssh-client_config
 # One dpkg record per package in /var/lib/dpkg/status.d, so that vulnerability scanners see them.
 COPY --chmod=0755 os/dpkg-status /build/dpkg-status
 RUN /build/dpkg-status /rootfs
+# What the git slices leave out: git's templates folder, empty, without which git init and git clone
+# warn; and the commands git runs as the other end of a local clone, fetch or push, which are git
+# itself under another name.
+RUN install -d -m 0755 /rootfs/usr/share/git-core/templates \
+ && for c in upload-pack receive-pack upload-archive; do ln -s git "/rootfs/usr/lib/git-core/git-$c"; done
 # The user the toolbox runs as (toolbox, 1000), its home, and the toolbox's state and settings
 # directories.
 RUN echo 'toolbox:x:1000:1000:VKS toolbox:/home/toolbox:/bin/bash' >> /rootfs/etc/passwd \
