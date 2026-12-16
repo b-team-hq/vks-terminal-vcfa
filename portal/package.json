@@ -1,6 +1,6 @@
 {
   "name": "vks-terminal",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "VCF Automation portal plugin: a terminal with kubectl, helm and k9s for each VKS cluster",
   "private": true,
   "license": "Apache-2.0",
