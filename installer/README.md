@@ -7,14 +7,19 @@ installers, for the two administrators who each run a part:
 - `install-vks-terminal-vcfa addon` puts the add-on on a Supervisor, one of two ways, as a vSphere
   administrator, and shows or removes it (`--status`, `--remove`).
 - `install-vks-terminal-vcfa plugin` installs the portal plugin in VCF Automation and publishes it
-  to organizations, as a provider administrator, or removes it (`--remove`).
+  to organizations, as a provider administrator, and shows or removes it (`--status`, `--remove`).
+
+Each keeps an inventory of its half. `--status` shows everything of VKS Terminal that it finds,
+an install ends with that list held against what an install makes, and a `--remove` ends by
+reading it again: each fails if what is there is not what it should be, or cannot be read.
+[The add-on's README](../addon/README.md#status-and-remove) says what the inventory holds.
 
 The [README](../README.md#quickstart) says how to run them, and
 [security](../docs/security.md) what they trust and what they ask.
 
 | Package | What it does |
 | --- | --- |
-| `cmd/install-vks-terminal-vcfa` | The run: `addon` (its options, trusting vCenter and the Supervisor, and each way with what it refuses) and `plugin` (its options, trusting VCF Automation, the settings it adds to the plugin, and registering, uploading and publishing it) |
+| `cmd/install-vks-terminal-vcfa` | The run: `addon` (its options, trusting vCenter and the Supervisor, each way with what it refuses, and the inventory of what the add-on has on a Supervisor) and `plugin` (its options, trusting VCF Automation, the settings it adds to the plugin, registering, uploading and publishing it, and what VCF Automation has of it) |
 | `internal/console` | What it says and asks. Answers come from the terminal, never from standard input, and a password or a token is not shown as it is typed |
 | `internal/trust` | TLS: this machine's CAs, a CA file, the certificates a server sends, and `--resolve` |
 | `internal/release` | A file of a GitHub release, checked against the release's `SHA256SUMS` |
@@ -61,11 +66,15 @@ packages' servers are made in the tests.
 
 `make test` runs the built installer, whole, in the scenarios of
 [`../test/installer`](../test/installer). For `addon`: each way on a Supervisor that has nothing,
-that way, the other way or both; upgrades; `--status`; `--remove` of either way and of both; a
-private registry; several Supervisors. For `plugin`: a first install, replacing an installed
-plugin, publishing to some organizations or to all, `--remove`, and a caller's own access token.
+that way, the other way or both; upgrades; the wait for each cluster's add-on, and an install
+whose check finds something missing or unreadable; `--status` with clusters and users' toolboxes;
+`--remove` of either way and of both, with what it deletes, what it leaves to VKS and vCenter, and
+each thing that can be left behind; a private registry; several Supervisors. For `plugin`: a first
+install, replacing an installed plugin, publishing to some organizations or to all, the check of
+what was published, `--status`, `--remove`, and a caller's own access token.
 For both: the questions asked on a terminal and what is said without one, trusting a CA by its
 fingerprint, Ctrl-C, and what the server refuses. `fakes.py` there is the vCenter with its
-Supervisors, and the VCF Automation. The builds in `dist/test` are for these tests: they differ
+Supervisors, and the VCF Automation: the Supervisor there does what VKS does with the add-on's
+registration, as far as the installer reads it. The builds in `dist/test` are for these tests: they differ
 from a release's in one thing, that their waits between tries take no time. CI runs the scenarios
 with the build of each system, on that system.

@@ -36,20 +36,24 @@ import (
 // It reads the Supervisor first, and changes nothing if the Supervisor has the other way.
 const addonUsage = `usage: install-vks-terminal-vcfa addon [options] [--every-cluster]
        install-vks-terminal-vcfa addon [options] --per-namespace [--enable NAMESPACE]...
-       install-vks-terminal-vcfa addon [options] --status | --remove
+       install-vks-terminal-vcfa addon [options] --status | --remove [--keep-service]
 
   --every-cluster       the VKS Terminal Supervisor Service: the add-on on every VKS cluster,
                         except one labelled vks-terminal=disabled (the default)
   --per-namespace       the add-on's registration only: vSphere Namespaces turn it on
   --enable NAMESPACE    with --per-namespace, turn it on in this vSphere Namespace, for its
                         clusters labelled vks-terminal=enabled (repeatable)
-  --status              show which way each Supervisor has
-  --remove              take whichever way the Supervisor has off it
+  --status              show which way each Supervisor has, and everything the add-on has there:
+                        its registration, each cluster's add-on, users' toolboxes
+  --remove              take whichever way the Supervisor has off it, delete every user's toolbox,
+                        and check that nothing of the add-on is left
+  --keep-service        with --remove, keep the Supervisor Service and its versions in vCenter
 
   --vcenter HOST        vCenter, e.g. vcenter.example.com (default: asked)
   --user USER           vSphere user (default: VSPHERE_USER, or asked); the password is
                         VSPHERE_PASSWORD, or asked
-  --supervisor NAME     the Supervisor, if vCenter has more than one (default: asked)
+  --supervisor NAME     the Supervisor, if vCenter has more than one (default: asked; --remove
+                        takes the one that has the add-on)
   --ca FILE             the PEM CA that signs vCenter's certificate (default: this machine's CAs,
                         or vCenter's own root CA once you have checked its fingerprint)
   --resolve HOST:443:IP connect to IP for HOST, for a name this machine cannot resolve
@@ -80,7 +84,7 @@ type addonOptions struct {
 	vcenter, supervisor, user string
 	ca, files, registry       string
 	resolves, enables         []string
-	yes                       bool
+	yes, keepService          bool
 
 	// cas is the certificates in the file --ca names.
 	cas []*x509.Certificate
@@ -120,6 +124,8 @@ func parseAddon(args []string) (*addonOptions, error) {
 			} else {
 				return nil, errors.New("one of --every-cluster, --per-namespace, --status, --remove")
 			}
+		case "--keep-service":
+			o.keepService = true
 		case "--yes":
 			o.yes = true
 		case "-h", "--help":
@@ -134,6 +140,9 @@ func parseAddon(args []string) (*addonOptions, error) {
 			}
 			*into = v
 		}
+	}
+	if o.keepService && o.mode != "remove" {
+		return nil, errors.New("--keep-service goes with --remove")
 	}
 	o.files = strings.TrimSuffix(o.files, "/")
 	o.registry = strings.TrimSuffix(o.registry, "/")
@@ -164,7 +173,9 @@ type addon struct {
 	regs     []string // the add-on's AddonRepositories in vmware-system-vks-public (per vSphere Namespace)
 	aris     []string // their AddonRepositoryInstalls
 	installs []string // the add-on's AddonInstalls outside the service's own namespace, as NAMESPACE/NAME
-	removed  bool     // whether --remove has taken something off already
+	// The add-on's registration wherever it is, the service's own included, as the Supervisor gave
+	// it: the inventory is made of these.
+	found struct{ repos, aris, installs []any }
 }
 
 // supervisor is a Supervisor of vCenter's.
@@ -195,8 +206,13 @@ func (a *addon) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if a.o.mode == "remove" && len(chosen) > 1 {
+		if chosen, err = a.withAddon(ctx, chosen); err != nil {
+			return err
+		}
+	}
 	// Each Supervisor in turn: the one chosen, or every one for --status.
-	for _, s := range chosen {
+	for i, s := range chosen {
 		if err := a.connect(ctx, s); err != nil {
 			return err
 		}
@@ -205,7 +221,15 @@ func (a *addon) run(ctx context.Context) error {
 		}
 		switch a.o.mode {
 		case "status":
-			a.status(s)
+			// The report is what was asked for: it goes to standard output.
+			inv, to := a.read(ctx), shown{a.stdout}
+			if i == 0 {
+				showCatalog(to, inv)
+			}
+			a.show(to, s, inv)
+			if i == len(chosen)-1 {
+				to.Note("The portal plugin is VCF Automation's: %s plugin --status shows it", me)
+			}
 		case "every-cluster":
 			err = a.everyCluster(ctx, s)
 		case "per-namespace":
@@ -485,9 +509,10 @@ func (a *addon) supervisors(ctx context.Context) ([]supervisor, error) {
 		names = append(names, s.name)
 	}
 	wanted := a.o.supervisor
-	if wanted == "" && len(all) > 1 && a.o.mode != "status" {
+	// --status shows every one, and --remove takes the one that has the add-on: see withAddon.
+	if wanted == "" && len(all) > 1 && a.o.mode != "status" && a.o.mode != "remove" {
 		var err error
-		if wanted, err = a.con.AskFor("vCenter has more than one Supervisor. Which one ("+strings.Join(names, ", ")+")", "pass --supervisor NAME"); err != nil {
+		if wanted, err = a.con.AskFor(whichSupervisor(all), "pass --supervisor NAME"); err != nil {
 			return nil, err
 		}
 	}
@@ -505,6 +530,51 @@ func (a *addon) supervisors(ctx context.Context) ([]supervisor, error) {
 		return nil, errors.New("vCenter has no Supervisor")
 	}
 	return all, nil
+}
+
+// supervisorNames is the names of Supervisors, on one line.
+func supervisorNames(all []supervisor) string {
+	names := make([]string, len(all))
+	for i, s := range all {
+		names[i] = s.name
+	}
+	return strings.Join(names, ", ")
+}
+
+// whichSupervisor is the question of which of vCenter's Supervisors a run is about.
+func whichSupervisor(all []supervisor) string {
+	return "vCenter has more than one Supervisor. Which one (" + supervisorNames(all) + ")"
+}
+
+// withAddon is the Supervisor to take the add-on off, of several and with none named: the one that
+// has it, or, if none or more than one does, the one asked for.
+func (a *addon) withAddon(ctx context.Context, all []supervisor) ([]supervisor, error) {
+	var with []supervisor
+	for _, s := range all {
+		if err := a.connect(ctx, s); err != nil {
+			return nil, err
+		}
+		if err := a.look(ctx, s); err != nil {
+			return nil, err
+		}
+		if a.service != nil || a.perNamespaceWay() {
+			with = append(with, s)
+		}
+	}
+	if len(with) == 1 {
+		a.con.Note("Supervisor %s has the add-on", with[0].name)
+		return with, nil
+	}
+	wanted, err := a.con.AskFor(whichSupervisor(all), "pass --supervisor NAME")
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range all {
+		if s.name == wanted {
+			return []supervisor{s}, nil
+		}
+	}
+	return nil, fmt.Errorf("vCenter has no Supervisor %s (it has: %s)", wanted, supervisorNames(all))
 }
 
 // connect finds the Supervisor's address, settles what verifies its certificate, and signs in.
@@ -559,9 +629,11 @@ func (a *addon) connect(ctx context.Context, s supervisor) error {
 
 var offersAddon = regexp.MustCompile(`"vks-terminal[.]`)
 
-// look reads what the Supervisor has of either way: service, regs, aris and installs.
+// look reads what the Supervisor has of either way: service, regs, aris and installs; and the
+// add-on's registration wherever it is, for the inventory (found).
 func (a *addon) look(ctx context.Context, s supervisor) error {
 	a.service, a.regs, a.aris, a.installs = nil, nil, nil, nil
+	a.found.repos, a.found.aris, a.found.installs = nil, nil, nil
 	body, rc := a.vcapi(ctx, http.MethodGet, "/supervisors/"+s.id+"/supervisor-services", nil, false)
 	if rc != 0 {
 		return errSaid
@@ -579,24 +651,35 @@ func (a *addon) look(ctx context.Context, s supervisor) error {
 			break
 		}
 	}
-	if body, rc = a.svapi(ctx, http.MethodGet, addons+"/namespaces/"+public+"/addonrepositories", nil, "", false); rc != 0 {
+	if body, rc = a.svapi(ctx, http.MethodGet, addons+"/addonrepositories", nil, "", false); rc != 0 {
 		return fmt.Errorf("cannot read the add-on registrations of Supervisor %s: this needs a vSphere administrator", s.name)
 	}
+	var ours []string // the add-on's AddonRepositories, as NAMESPACE/NAME
 	list, _ = doc.Parse(body)
 	for _, item := range doc.List(doc.At(list, "items")) {
-		label := doc.Text(doc.At(item, "metadata", "labels", "app.kubernetes.io/name"))
 		offers := doc.Text(doc.At(item, "metadata", "annotations", "addons.kubernetes.vmware.com/package-offerings"))
-		if label == "vks-terminal" || offersAddon.MatchString(offers) {
-			a.regs = append(a.regs, doc.Text(doc.At(item, "metadata", "name")))
+		if label(item, "app.kubernetes.io/name") != addonName && !offersAddon.MatchString(offers) {
+			continue
+		}
+		a.found.repos = append(a.found.repos, item)
+		ours = append(ours, namespace(item)+"/"+name(item))
+		if namespace(item) == public {
+			a.regs = append(a.regs, name(item))
 		}
 	}
-	if body, rc = a.svapi(ctx, http.MethodGet, addons+"/namespaces/"+public+"/addonrepositoryinstalls", nil, "", false); rc != 0 {
+	if body, rc = a.svapi(ctx, http.MethodGet, addons+"/addonrepositoryinstalls", nil, "", false); rc != 0 {
 		return errSaid
 	}
 	list, _ = doc.Parse(body)
 	for _, item := range doc.List(doc.At(list, "items")) {
-		if ref, isText := doc.At(item, "spec", "addonRepositoryRef", "name").(string); isText && slices.Contains(a.regs, ref) {
-			a.aris = append(a.aris, doc.Text(doc.At(item, "metadata", "name")))
+		ref, isText := doc.At(item, "spec", "addonRepositoryRef", "name").(string)
+		in := or(doc.Text(doc.At(item, "spec", "addonRepositoryRef", "namespace")), namespace(item))
+		if !isText || !slices.Contains(ours, in+"/"+ref) {
+			continue
+		}
+		a.found.aris = append(a.found.aris, item)
+		if namespace(item) == public && in == public {
+			a.aris = append(a.aris, name(item))
 		}
 	}
 	if body, rc = a.svapi(ctx, http.MethodGet, addons+"/addoninstalls", nil, "", false); rc != 0 {
@@ -604,9 +687,13 @@ func (a *addon) look(ctx context.Context, s supervisor) error {
 	}
 	list, _ = doc.Parse(body)
 	for _, item := range doc.List(doc.At(list, "items")) {
-		namespace := doc.Text(doc.At(item, "metadata", "namespace"))
-		if doc.Text(doc.At(item, "spec", "addonRef", "name")) == "vks-terminal" && !strings.HasPrefix(namespace, "svc-vks-terminal") {
-			a.installs = append(a.installs, namespace+"/"+doc.Text(doc.At(item, "metadata", "name")))
+		if doc.Text(doc.At(item, "spec", "addonRef", "name")) != addonName {
+			continue
+		}
+		a.found.installs = append(a.found.installs, item)
+		// One in the service's own vSphere Namespace is the service's, not the other way's.
+		if !serviceNamespace(namespace(item)) {
+			a.installs = append(a.installs, namespace(item)+"/"+name(item))
 		}
 	}
 	return nil
@@ -626,19 +713,4 @@ func oneline(names []string) string {
 // summary is the per-vSphere-Namespace way as the Supervisor has it.
 func (a *addon) summary() string {
 	return "registration " + oneline(a.regs) + "; AddonInstalls: " + oneline(a.installs)
-}
-
-// status says which way the Supervisor has, on standard output.
-func (a *addon) status(s supervisor) {
-	switch {
-	case a.service != nil && a.perNamespaceWay():
-		fmt.Fprintf(a.stdout, "%s: both ways, which conflict: Supervisor Service %s; per vSphere Namespace: %s. Keep one: --remove asks about each.\n",
-			s.name, a.service, a.summary())
-	case a.service != nil:
-		fmt.Fprintf(a.stdout, "%s: every cluster (Supervisor Service %s)\n", s.name, a.service)
-	case a.perNamespaceWay():
-		fmt.Fprintf(a.stdout, "%s: per vSphere Namespace (%s)\n", s.name, a.summary())
-	default:
-		fmt.Fprintf(a.stdout, "%s: not installed\n", s.name)
-	}
 }

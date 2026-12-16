@@ -106,4 +106,10 @@ Supervisor fetches again on its own; `addon` then moves the clusters to the new 
 ## Switch an installation to your registry
 
 A Supervisor that has the add-on from ghcr.io keeps fetching the catalog from there: its registration
-cannot change. Remove it first (`addon --remove`), then install again with `--registry`.
+cannot change. Remove it first (`addon --remove`), then install again with `--registry`. Installing
+the same version again with `--registry` changes nothing, and says so.
+
+The remove takes the add-on off every cluster, and each cluster's settings for it with it: keep a
+copy of an AddonConfig you changed, such as one with group bindings, and apply it again after the
+install. It also deletes every user's toolbox; users get a new one from the page.
+[What a remove deletes](../addon/README.md#status-and-remove).

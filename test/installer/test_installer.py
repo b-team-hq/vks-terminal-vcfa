@@ -28,7 +28,8 @@ import time
 import unittest
 import zipfile
 
-from fakes import ACCESS_TOKEN, ADDONS, MANAGEMENT, PACKAGE, PASSWORD, PROVIDER_TOKEN, PUBLIC, USER, VERSION, FakeVcfa, FakeVCenter, make_certificate
+from fakes import (ACCESS_TOKEN, ADDONS, MANAGEMENT, PACKAGE, PASSWORD, PROVIDER_TOKEN, PUBLIC, SERVICE_NAMESPACE, SERVICES, USER, VERSION,
+                   FakeVcfa, FakeVCenter, make_certificate)
 
 SERVICE_FILE = f"""apiVersion: data.packaging.carvel.dev/v1alpha1
 kind: PackageMetadata
@@ -157,6 +158,13 @@ class Installer:
                              stderr=subprocess.STDOUT, timeout=300, **apart)
         return run.returncode, " ".join(run.stdout.decode("utf-8", "replace").split())
 
+    def run_apart(self, *flags, **options):
+        """Runs the installer: its exit code, and what it wrote to standard output and to standard
+        error, each on one line."""
+        args, env = self.command(*flags, **options)
+        run = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+        return run.returncode, " ".join(run.stdout.decode("utf-8", "replace").split()), " ".join(run.stderr.decode("utf-8", "replace").split())
+
     def run_on_terminal(self, answers, *flags, **options):
         """Runs the installer on a terminal of its own, with nothing on its standard input, and
         types each of answers, (question, answer), once its question shows (on_terminal.py). Its
@@ -248,7 +256,7 @@ class Addon(Installer, unittest.TestCase):
         sup.objects[("addonrepositories", PUBLIC, "renamed")] = repository("renamed", labelled=False)
         sup.objects[("addonrepositories", PUBLIC, "someone-elses")] = {
             "metadata": {"name": "someone-elses", "namespace": PUBLIC, "labels": {}, "annotations": {}}, "spec": {}}
-        sup.enable("svc-vks-terminal-domain-c9")
+        sup.enable(SERVICE_NAMESPACE)
         self.assertRun(self.run_installer("status"), 0, "test: per vSphere Namespace (registration renamed; AddonInstalls: none)")
 
     # --- Every cluster: the Supervisor Service ---
@@ -259,7 +267,12 @@ class Addon(Installer, unittest.TestCase):
         result = self.run_installer()
         self.assertRun(result, 0, "Installing the add-on for every cluster, the quickstart's way",
                        f"Adding {PACKAGE} {VERSION} to vCenter's Supervisor Services",
-                       f"Supervisor test has {PACKAGE} {VERSION}. VKS reads the add-on's catalog within minutes")
+                       "Checking what is there against what an install makes",
+                       f"Registration in the service's vSphere Namespace {SERVICE_NAMESPACE}: AddonRepository vks-terminal, "
+                       "AddonRepositoryInstall vks-terminal (Ready), AddonInstall vks-terminal (Reconciled)",
+                       "Everything an install makes is there, each found the way --remove finds it",
+                       f"Supervisor test has {PACKAGE} {VERSION}. Every VKS cluster has the add-on, and a new one gets it, "
+                       "except one labelled vks-terminal=disabled.")
         self.assertEqual(sup.service, [PACKAGE, VERSION, "CONFIGURED"])
         self.assertEqual(self.fake.packages, [SERVICE_FILE])
         self.assertEqual(self.fake.changes, [f"POST {CATALOG}", f"POST {SERVICE}"])
@@ -269,7 +282,11 @@ class Addon(Installer, unittest.TestCase):
         self.signs_out()
         # Again: there already, and nothing changes.
         self.fake.changes = []
-        self.assertRun(self.run_installer("every_cluster"), 0, f"Supervisor test has {PACKAGE} {VERSION} already (CONFIGURED)")
+        code, out, err = self.run_apart("every_cluster")
+        self.assertEqual((code, out), (0, f"Supervisor test has {PACKAGE} {VERSION}. Every VKS cluster has the add-on, and a new one gets it, "
+                                          "except one labelled vks-terminal=disabled."), err)
+        self.assertIn(f"Supervisor test has {PACKAGE} {VERSION} already (CONFIGURED)", err)
+        self.assertIn("Everything an install makes is there", err)
         self.assertEqual(self.fake.changes, [])
 
     def test_every_cluster_upgrades(self):
@@ -350,7 +367,7 @@ class Addon(Installer, unittest.TestCase):
                        f"Creating AddonRepositoryInstall vks-terminal-stable in {PUBLIC}", "Supervisor test offers the add-on.")
         self.assertEqual((sup.has("addonrepositories"), sup.has("addonrepositoryinstalls"), sup.has("addoninstalls")),
                          ([f"{PUBLIC}/vks-terminal-stable"], [f"{PUBLIC}/vks-terminal-stable"], []))
-        self.assertEqual("---\n".join(o["sent"] for o in sup.objects.values()), REPOSITORY_FILE)
+        self.assertEqual("---\n".join(o["sent"] for o in sup.objects.values() if "sent" in o), REPOSITORY_FILE)
         self.assertEqual(self.fake.changes, [f"POST {ADDONS}/namespaces/{PUBLIC}/addonrepositories",
                                              f"POST {ADDONS}/namespaces/{PUBLIC}/addonrepositoryinstalls"])
         self.signs_out()
@@ -426,13 +443,17 @@ class Addon(Installer, unittest.TestCase):
             f"PATCH {CATALOG}/{PACKAGE}/versions/0.0.9?action=deactivate", f"DELETE {CATALOG}/{PACKAGE}/versions/0.0.9",
             f"PATCH {CATALOG}/{PACKAGE}?action=deactivate", f"DELETE {CATALOG}/{PACKAGE}"])
         self.signs_out()
-        self.assertRun(self.run_installer("remove"), 0, "Supervisor test has neither way: nothing to remove")
+        # Again, with nothing installed: it checks all the same, and changes nothing.
+        self.fake.changes = []
+        self.assertRun(self.run_installer("remove"), 0, "Removed: nothing of VKS Terminal's add-on is left in vCenter or on Supervisor test")
+        self.assertEqual(self.fake.changes, [])
 
     def test_remove_keeps_the_service_another_supervisor_has(self):
         other = self.fake.second_supervisor()
         self.fake.install()
         self.fake.install(other)
-        self.assertRun(self.run_installer("remove", supervisor="test"), 0, f"Removed {PACKAGE} from Supervisor test")
+        self.assertRun(self.run_installer("remove", supervisor="test"), 0, f"Removed {PACKAGE} from Supervisor test",
+                       f"Removed: nothing of VKS Terminal's add-on is left on Supervisor test; vCenter keeps the service {PACKAGE}, which Supervisor other has")
         self.assertEqual((self.fake.supervisor.service, other.service, list(self.fake.catalog)), (None, [PACKAGE, "0.1.0", "CONFIGURED"], [PACKAGE]))
         self.assertEqual(self.fake.changes, [f"DELETE {SERVICE}/{PACKAGE}"])
 
@@ -467,6 +488,270 @@ class Addon(Installer, unittest.TestCase):
         self.assertRun(self.run_installer("remove"), 1,
                        "AddonRepositoryInstall vks-terminal-stable is still there after 5 minutes: run --remove again later")
         self.assertEqual(sup.has("addonrepositories"), [f"{PUBLIC}/vks-terminal-stable"])
+
+    # --- The inventory: what --status shows, what an install checks, and what --remove leaves ---
+
+    def in_use(self, sup=None):
+        """A Supervisor as one in use is: two clusters in team-a, one of them opted out, and two
+        users' toolboxes for the other, one of them without its pod."""
+        sup = sup or self.fake.supervisor
+        sup.cluster("team-a", "alpha")
+        sup.cluster("team-a", "beta", label="disabled")
+        sup.toolbox("team-a", "alpha", "ann")
+        sup.toolbox("team-a", "alpha", "bob", pod=False)
+        return sup
+
+    ALPHA = "team-a/alpha: no vks-terminal label, add-on Ready, release {release}, settings ConfigMap, AddonConfig"
+    TOOLBOXES = "1 pod and 2 ConfigMaps in team-a (1 ConfigMap without a pod)"
+
+    def test_status_shows_the_inventory(self):
+        """--status shows everything of the add-on that --remove would find, on standard output, and changes nothing."""
+        sup = self.in_use()
+        self.fake.install()
+        sup.objects[("images", "team-a", "vks-terminal-0a1b2c-v1")] = {"metadata": {"name": "vks-terminal-0a1b2c-v1", "namespace": "team-a"}}
+        code, out, err = self.run_apart("status")
+        self.assertEqual((code, err), (0, ""), out)
+        for line in (f"In vCenter: the service {PACKAGE}, versions 0.1.0",
+                     f"Supervisor test: every cluster (Supervisor Service {PACKAGE} 0.1.0 CONFIGURED)",
+                     f"Registration in the service's vSphere Namespace {SERVICE_NAMESPACE}: AddonRepository vks-terminal, "
+                     "AddonRepositoryInstall vks-terminal (Ready), AddonInstall vks-terminal (Reconciled)",
+                     "Clusters with the add-on, or that it is for: 1", self.ALPHA.format(release=f"{PACKAGE}.0.1.0"),
+                     "Clusters without the add-on, which no AddonInstall selects: 1",
+                     f"Users' toolboxes: {self.TOOLBOXES}",
+                     "VKS's own objects for the add-on (only VKS deletes them): Addon vks-terminal, 1 AddonRelease, 1 AddonConfigDefinition, 1 Package, 1 ConfigMap",
+                     f"vCenter's own objects for the service (only vCenter deletes them): PackageInstall svc-{PACKAGE}, 1 Package, 1 ConfigMap, "
+                     "ServiceAccount sa-vks-terminal-x1y2z",
+                     "The Supervisor's own objects for the images toolboxes pulled (only it deletes them): 1 image",
+                     "Not read: what the add-on makes inside each cluster",
+                     "The portal plugin is VCF Automation's: install-vks-terminal-vcfa plugin --status shows it"):
+            self.assertIn(line, out)
+        self.assertEqual(self.fake.changes, [])
+        self.signs_out()
+
+    def test_status_says_what_it_could_not_read(self):
+        """What the Supervisor does not let this user read is said, and is no reason to fail: --status shows."""
+        sup = self.in_use()
+        self.fake.install()
+        sup.forbidden |= {("list", "clusters"), ("list", "packages")}
+        result = self.run_installer("status")
+        self.assertRun(result, 0, "Could not be read, so not checked: the VKS clusters: HTTP 403",
+                       "Could not be read (not VKS Terminal's own): Packages: HTTP 403", f"Users' toolboxes: {self.TOOLBOXES}")
+
+    def test_every_cluster_waits_for_the_clusters(self):
+        """An install ends once every cluster the add-on is for has it Ready, with the inventory."""
+        sup = self.in_use()
+        sup.readies_after = 3
+        result = self.run_installer("every_cluster")
+        self.assertRun(result, 0, "Waiting until VKS has the add-on Ready on every cluster it is for (1 cluster), 10 minutes at most",
+                       self.ALPHA.format(release=f"{PACKAGE}.{VERSION}"), "Clusters without the add-on, which no AddonInstall selects: 1",
+                       "Everything an install makes is there, each found the way --remove finds it", f"Supervisor test has {PACKAGE} {VERSION}.")
+        self.assertEqual(result[1].count("Waiting until VKS"), 1)
+        self.assertEqual(self.fake.changes, [f"POST {CATALOG}", f"POST {SERVICE}"])
+        self.signs_out()
+        # The closing line is what the run was asked for: it alone goes to standard output.
+        self.fake.reset()
+        code, out, err = self.run_apart("every_cluster")
+        self.assertEqual((code, out), (0, f"Supervisor test has {PACKAGE} {VERSION}. Every VKS cluster has the add-on, and a new one gets it, "
+                                          "except one labelled vks-terminal=disabled."), err)
+
+    def test_every_cluster_fails_on_a_cluster(self):
+        """A cluster that does not get the add-on in ten minutes: the service is installed, and the run fails, saying which."""
+        sup = self.in_use()
+        sup.readies_after = 1000
+        result = self.run_installer("every_cluster")
+        self.assertRun(result, 1, "Installed, but not everything is as an install leaves it:",
+                       "cluster team-a/alpha: the add-on is not Ready: Reconciling: the add-on is being installed",
+                       "installed, but what is there differs from what an install makes, or could not be checked (above): addon --status shows it all again")
+        self.assertEqual(sup.service, [PACKAGE, VERSION, "CONFIGURED"])
+        self.signs_out()
+        # What the check cannot read, it cannot vouch for: that fails too, at once.
+        self.fake.reset()
+        sup = self.in_use()
+        sup.forbidden.add(("list", "clusteraddons"))
+        result = self.run_installer("every_cluster")
+        self.assertRun(result, 1, "the ClusterAddons: HTTP 403", "(could not be read, so it could not be checked)")
+        self.assertNotIn("Waiting until VKS", result[1])
+
+    def test_every_cluster_upgrades_the_clusters(self):
+        """An upgrade ends once the clusters have the new release, not the one they had."""
+        sup = self.in_use()
+        self.fake.install(version="0.1.0")
+        sup.readies_after = 2
+        self.assertRun(self.run_installer("every_cluster"), 0, self.ALPHA.format(release=f"{PACKAGE}.{VERSION}"),
+                       "Everything an install makes is there")
+        self.assertEqual(sup.objects[("clusteraddons", "team-a", "alpha-vks-terminal")]["status"]["releaseRef"]["name"], f"{PACKAGE}.{VERSION}")
+
+    def test_the_same_version_from_another_registry(self):
+        """A version that is installed is not installed again: with another --registry that changes
+        nothing, and the run says so, and how to change it."""
+        self.fake.install(version=VERSION)
+        self.assertRun(self.run_installer("every_cluster", registry="mirror.example.com/vks"), 0,
+                       f"Supervisor test has {PACKAGE} {VERSION} already (CONFIGURED)",
+                       "The installed service fetches the add-on's catalog from ghcr.io/b-team-hq/vks-terminal/catalog:stable, "
+                       "not from mirror.example.com/vks/vks-terminal/catalog:stable: a version that is installed is not installed again.",
+                       "take the add-on off with --remove and install it again, which takes each cluster's settings for the add-on (its AddonConfig) with it",
+                       "Everything an install makes is there")
+        self.assertEqual(self.fake.changes, [])
+
+    def test_per_namespace_checks_the_clusters(self):
+        sup = self.fake.supervisor
+        sup.cluster("team-a", "alpha", label="enabled")
+        sup.cluster("team-b", "gamma", label="enabled")
+        sup.readies_after = 2
+        self.assertRun(self.run_installer("per_namespace", enable=["team-a"]), 0,
+                       "Waiting until VKS has the add-on Ready on every cluster it is for (1 cluster)",
+                       "team-a/alpha: label enabled, add-on Ready", "Clusters without the add-on, which no AddonInstall selects: 1",
+                       "Everything an install makes is there", "Supervisor test offers the add-on.")
+
+    def test_remove_deletes_what_vks_leaves(self):
+        """--remove deletes users' toolbox pods first, for the tokens in them, waits until VKS has
+        taken the add-on off the clusters, deletes what is left of the toolboxes and a cluster's
+        settings that VKS leaves, waits for the service's vSphere Namespace, and reads everything
+        again: nothing is left."""
+        sup = self.in_use()
+        self.fake.install()
+        sup.leaves_after = sup.namespace_lingers = sup.lingers = 2
+        # An AddonConfig that someone applied by hand has no annotation that deletes it with the add-on.
+        del sup.objects[("addonconfigs", "team-a", "alpha-vks-terminal")]["metadata"]["annotations"]
+        code, out, err = self.run_apart("remove")
+        self.assertEqual((code, out), (0, "Removed: nothing of VKS Terminal's add-on is left in vCenter or on Supervisor test"), err)
+        said = ("Deleting users' toolbox pods (1), so that the tokens in them go first", f"Removed {PACKAGE} from Supervisor test",
+                "Waiting until VKS has taken the add-on off every cluster",
+                "Deleting what is left of users' toolboxes: 0 pods and 2 ConfigMaps in team-a (2 ConfigMaps without a pod)",
+                "Deleting what VKS left of the add-on's settings for clusters: 1 object",
+                f"Waiting for the Supervisor to delete the service's vSphere Namespace, {SERVICE_NAMESPACE}",
+                f"Removed {PACKAGE} from vCenter's Supervisor Services", "Checking what is left of VKS Terminal's add-on",
+                "Not read: what the add-on made inside each cluster.")
+        for line in said:
+            self.assertIn(line, err)
+        self.assertEqual(sorted(err.index(line) for line in said), [err.index(line) for line in said], err)
+        self.assertEqual(sorted(k[0] for k in sup.objects), ["clusters", "clusters"])
+        self.assertEqual((sup.service, self.fake.catalog, SERVICE_NAMESPACE in sup.namespaces), (None, {}, False))
+        self.assertEqual(self.fake.changes[:5], [
+            "DELETE /api/v1/namespaces/team-a/pods/alpha-toolbox-ann", f"DELETE {SERVICE}/{PACKAGE}",
+            "DELETE /api/v1/namespaces/team-a/configmaps/alpha-toolbox-ann", "DELETE /api/v1/namespaces/team-a/configmaps/alpha-toolbox-bob",
+            f"DELETE {ADDONS}/namespaces/team-a/addonconfigs/alpha-vks-terminal"])
+        self.signs_out()
+
+    def test_remove_says_what_is_left(self):
+        """Whatever of VKS Terminal's own is left after a remove, the run names it, with the reason, and fails."""
+        def stays(sup):
+            sup.leaves_after = 1000
+
+        def refused(sup):
+            sup.forbidden.add(("delete", "pods"))
+
+        def namespace(sup):
+            sup.namespace_lingers = 1000
+
+        def unread(sup):
+            sup.forbidden.add(("list", "configmaps"))
+
+        cases = {
+            "a cluster VKS has not taken the add-on off": (stays, [], "ClusterAddon team-a/alpha-vks-terminal: VKS has not taken the add-on off cluster alpha"),
+            "a toolbox pod that cannot be deleted": (refused, [], 'Pod team-a/alpha-toolbox-ann: HTTP 403 pods is forbidden'),
+            "the vSphere Namespace, still being deleted": (namespace, [], f"the service's vSphere Namespace {SERVICE_NAMESPACE}: the Supervisor is still deleting it, after 10 minutes"),
+            "the service, which vCenter keeps": (lambda sup: None, [("DELETE", f"{CATALOG}/{PACKAGE}", [(400, "made-up refusal")] * 2)],
+                                                 f"the service {PACKAGE} in vCenter: still there"),
+            "what could not be read": (unread, [], "users' toolbox ConfigMaps: HTTP 403"),
+        }
+        for name, (before, faults, left) in cases.items():
+            with self.subTest(case=name):
+                self.fake.reset()
+                sup = self.in_use()
+                self.fake.install()
+                before(sup)
+                self.fake.faults = faults
+                code, out, err = self.run_apart("remove")
+                self.assertEqual((code, out), (1, ""), err)
+                for line in ("Not everything is removed. Left:", left,
+                             "could not remove everything (a toolbox pod can still hold its user's tokens): once the cause is fixed, "
+                             "or the Supervisor answers again, run --remove again"):
+                    self.assertIn(line, err)
+                self.signs_out()
+
+    def test_remove_leaves_what_is_not_its_own(self):
+        """VKS's objects for the catalog, and vCenter's for the service, are theirs to delete: they are shown, and are no failure."""
+        sup = self.in_use()
+        self.fake.install()
+        sup.keeps = True
+        sup.objects[("images", "team-a", "vks-terminal-0a1b2c-v1")] = {"metadata": {"name": "vks-terminal-0a1b2c-v1", "namespace": "team-a"}}
+        self.assertRun(self.run_installer("remove"), 0,
+                       "VKS's own objects for the add-on, which only VKS deletes, and does within minutes: Addon vks-terminal, 1 AddonRelease",
+                       f"vCenter's own objects for the service, which only vCenter deletes: PackageInstall svc-{PACKAGE}",
+                       "The Supervisor's own objects for the images toolboxes pulled, which only it deletes: 1 image",
+                       "Removed: nothing of VKS Terminal's add-on is left in vCenter or on Supervisor test")
+
+    def test_leaves_the_other_flavor_alone(self):
+        """VKS Terminal for vCenter can be on the same Supervisor, with names that start as this
+        product's do: nothing of it is shown as the add-on's, and a remove leaves all of it."""
+        sup = self.in_use()
+        theirs = sup.other_flavor()
+        self.fake.catalog["vks-terminal-vcenter.example.com"] = {"state": "ACTIVATED", "versions": {"0.5.0": "ACTIVATED"}}
+        self.fake.install()
+        code, out, err = self.run_apart("status")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertNotIn("vcenter", out.replace("vCenter", "").replace("install-vks-terminal-vcfa", ""))
+        for line in (f"In vCenter: the service {PACKAGE}, versions 0.1.0", f"Users' toolboxes: {self.TOOLBOXES}",
+                     f"PackageInstall svc-{PACKAGE}, 1 Package, 1 ConfigMap, ServiceAccount sa-vks-terminal-x1y2z"):
+            self.assertIn(line, out)
+        self.assertRun(self.run_installer("remove"), 0, "Removed: nothing of VKS Terminal's add-on is left in vCenter or on Supervisor test")
+        self.assertEqual({k: v for k, v in sup.objects.items() if k[0] != "clusters"}, theirs)
+        self.assertEqual((list(self.fake.catalog), "svc-vks-terminal-vcenter-ab1cd" in sup.namespaces), (["vks-terminal-vcenter.example.com"], True))
+        self.assertEqual([c for c in self.fake.changes if "vcenter" in c.replace("/api/vcenter/", "/")], [])
+
+    def test_a_registration_where_no_way_puts_it(self):
+        """The add-on's registration in a vSphere Namespace of its own is nobody's way: --status shows it, and --remove says it leaves it."""
+        from fakes import repository
+        sup = self.fake.supervisor
+        stray = repository("vks-terminal-stable")
+        stray["metadata"]["namespace"] = "team-a"
+        sup.objects[("addonrepositories", "team-a", "vks-terminal-stable")] = stray
+        self.assertRun(self.run_installer("status"), 0, "test: not installed",
+                       "Registration where neither way puts it, which --remove leaves: AddonRepository team-a/vks-terminal-stable")
+        self.assertRun(self.run_installer("remove"), 1, "Not everything is removed. Left:",
+                       "AddonRepository team-a/vks-terminal-stable: where neither way puts the add-on's registration, so --remove leaves it: delete it by hand")
+        self.assertEqual(self.fake.changes, [])
+
+    def test_remove_keep_service(self):
+        """--keep-service leaves the service and its versions in vCenter's list."""
+        self.fake.install()
+        self.assertRun(self.run_installer("remove", "keep_service"), 0, f"Removed {PACKAGE} from Supervisor test",
+                       f"Removed: nothing of VKS Terminal's add-on is left on Supervisor test; vCenter keeps the service {PACKAGE} and its versions (--keep-service)")
+        self.assertEqual((self.fake.supervisor.service, list(self.fake.catalog), self.fake.changes), (None, [PACKAGE], [f"DELETE {SERVICE}/{PACKAGE}"]))
+        self.fake.reset()
+        self.assertRun(self.run_installer("every_cluster", "keep_service"), 1, "--keep-service goes with --remove")
+        self.assertEqual(self.fake.sessions, [])
+
+    def test_remove_what_an_earlier_remove_left(self):
+        """With neither way, what is left of the add-on is found all the same, and deleted on a yes."""
+        sup = self.fake.supervisor
+        sup.cluster("team-a", "alpha")
+        sup.toolbox("team-a", "alpha", "ann", pod=False)
+        self.fake.catalog[PACKAGE] = {"state": "ACTIVATED", "versions": {"0.1.0": "ACTIVATED"}}
+        self.assertRun(self.run_installer("remove", yes=False, terminal=False), 1,
+                       f"Delete what is left of VKS Terminal's add-on on Supervisor test: every user's toolbox (0 pods and 1 ConfigMap in team-a "
+                       f"(1 ConfigMap without a pod)), the service {PACKAGE} in vCenter? Answer in a terminal, or pass --yes.")
+        self.assertEqual(self.fake.changes, [])
+        self.assertRun(self.run_installer("remove"), 0, "Supervisor test has neither way, and something of the add-on is left",
+                       "Removed: nothing of VKS Terminal's add-on is left in vCenter or on Supervisor test")
+        self.assertEqual((sup.has("configmaps"), self.fake.catalog), ([], {}))
+
+    def test_remove_takes_the_supervisor_that_has_the_addon(self):
+        """With several Supervisors and none named, --remove takes the one that has the add-on, and asks only if that is not one."""
+        other = self.fake.second_supervisor()
+        self.fake.install(other)
+        self.fake.sessions = []
+        self.assertRun(self.run_installer("remove"), 0, "Supervisor other has the add-on",
+                       "Removed: nothing of VKS Terminal's add-on is left in vCenter or on Supervisor other")
+        self.assertEqual((other.service, self.fake.catalog), (None, {}))
+        # It signed in to each Supervisor to look, and again to the one it took.
+        self.signs_out(supervisors=3)
+        self.fake.install()
+        self.fake.install(other)
+        self.fake.changes = []
+        self.assertRun(self.run_installer("remove", terminal=False), 1, "pass --supervisor NAME, or run this in a")
+        self.assertEqual(self.fake.changes, [])
 
     # --- A private registry ---
 
@@ -608,7 +893,8 @@ class Addon(Installer, unittest.TestCase):
         self.assertRun((code, shown), 1, "Changed nothing.")
         self.assertEqual(self.fake.changes, [])
         self.fake.install()
-        code, shown = self.run_on_terminal([(f"Take the Supervisor Service {PACKAGE} 0.1.0 off Supervisor test? The add-on comes off every cluster. [y/N] ", "no")],
+        code, shown = self.run_on_terminal([(f"Remove VKS Terminal's add-on from Supervisor test: uninstall the Supervisor Service {PACKAGE} 0.1.0, "
+                                             "which takes the add-on off every cluster (none has it now), then delete the service from vCenter? [y/N] ", "no")],
                                            "remove", yes=False)
         self.assertRun((code, shown), 1, "Changed nothing.")
         self.assertEqual((self.fake.changes, sup.service), ([], [PACKAGE, "0.1.0", "CONFIGURED"]))
@@ -616,13 +902,17 @@ class Addon(Installer, unittest.TestCase):
     @posix
     def test_remove_asks_about_each_way(self):
         """A Supervisor with both ways: --remove asks about each, and a no keeps that one."""
-        service = (f"Take the Supervisor Service {PACKAGE} 0.1.0 off Supervisor test? "
+        service = (f"Uninstall the Supervisor Service {PACKAGE} 0.1.0 from Supervisor test, then delete the service from vCenter? "
                    "The add-on comes off every cluster that no vSphere Namespace's AddonInstall selects. [y/N] ")
-        registration = "Delete these? Each AddonInstall takes the add-on off its vSphere Namespace's clusters. [y/N] "
+        registration = "Delete these? Each AddonInstall takes the add-on off its vSphere Namespace's clusters."
+        toolboxes = " With neither way left, this run then deletes every user's toolbox (1 pod and 1 ConfigMap in team-a)."
         cases = {
             # name: (answers, exit code, what it says, whether the service is left, whether the registration is)
-            "the service only": (("y", "n"), 1, [f"Removed {PACKAGE} from Supervisor test", "Changed nothing more."], False, True),
-            "the registration only": (("n", "y"), 0, [f"Kept {PACKAGE}", "Deleted AddonRepository vks-terminal-stable"], True, False),
+            "the service only": (("y", "n"), 1, [f"Removed {PACKAGE} from Supervisor test", f"Removed {PACKAGE} from vCenter's Supervisor Services",
+                                                 "Supervisor test keeps the per-vSphere-Namespace way, and users' toolboxes with it",
+                                                 "Changed nothing more."], False, True),
+            "the registration only": (("n", "y"), 0, [f"Kept {PACKAGE}", "Deleted AddonRepository vks-terminal-stable",
+                                                      f"Supervisor test keeps the Supervisor Service {PACKAGE}, and users' toolboxes with it"], True, False),
             "neither": (("n", "n"), 1, [f"Kept {PACKAGE}", "Changed nothing."], True, True),
         }
         for name, (answers, code, says, service_left, registration_left) in cases.items():
@@ -632,9 +922,14 @@ class Addon(Installer, unittest.TestCase):
                 self.fake.install()
                 sup.register()
                 sup.enable("team-a")
-                result = self.run_on_terminal([(service, answers[0]), (registration, answers[1])], "remove", yes=False)
+                sup.toolbox("team-a", "alpha", "ann")
+                # Only once the service goes can neither way be left, and users' toolboxes go with the last one.
+                second = registration + (toolboxes if answers[0] == "y" else "") + " [y/N] "
+                result = self.run_on_terminal([(service, answers[0]), (second, answers[1])], "remove", yes=False)
                 self.assertRun(result, code, "Supervisor test has the per-vSphere-Namespace way: registration vks-terminal-stable; AddonInstalls: team-a/vks-terminal.", *says)
-                self.assertEqual((sup.service is not None, bool(sup.objects)), (service_left, registration_left))
+                self.assertEqual((sup.service is not None, f"{PUBLIC}/vks-terminal-stable" in sup.has("addonrepositories")), (service_left, registration_left))
+                # While a way is left, users' toolboxes are; and the service in vCenter goes with the service here.
+                self.assertEqual((sup.has("pods"), PACKAGE in self.fake.catalog), (["team-a/alpha-toolbox-ann"], service_left))
                 self.signs_out()
 
     def test_without_a_terminal(self):
@@ -683,6 +978,9 @@ class Plugin(Installer, unittest.TestCase):
     def test_install(self):
         result = self.install(org=["acme"])
         self.assertRun(result, 0, f"Registering VKS Terminal {VERSION}", "Uploading the plugin (",
+                       "Checking what VCF Automation has now against what an install makes",
+                       f"VKS Terminal {VERSION} (urn:vcloud:uiPlugin:1): ready", "Published to 1 organization: acme",
+                       "Everything an install makes is there, each found the way --remove finds it",
                        f"Installed VKS Terminal {VERSION} (urn:vcloud:uiPlugin:1), published to acme only.")
         (plugin,) = self.fake.plugins.values()
         self.assertEqual({k: plugin[k] for k in ("pluginName", "vendor", "description", "version", "license", "link",
@@ -725,13 +1023,77 @@ class Plugin(Installer, unittest.TestCase):
         self.assertEqual(self.fake.plugins["urn:vcloud:uiPlugin:3"]["published"], ["acme", "globex"])
 
     def test_remove(self):
-        self.assertRun(self.run_installer("remove"), 0, "VKS Terminal is not installed")
+        gone = "Removed: nothing of VKS Terminal is left in VCF Automation"
+        self.assertRun(self.run_installer("remove"), 0, "VKS Terminal is not installed", gone)
         self.assertEqual(self.fake.changes, [])
         old = self.fake.install("0.1.0")
         other = self.fake.install("0.1.0", name="Another plugin", vendor="someone")
-        self.assertRun(self.run_installer("remove"), 0, f"Removing VKS Terminal 0.1.0 ({old})", "Removed VKS Terminal.")
+        code, out, err = self.run_apart("remove")
+        self.assertEqual((code, out), (0, gone), err)
+        self.assertIn(f"Removing VKS Terminal 0.1.0 ({old})", err)
         self.assertEqual(list(self.fake.plugins), [other])
         self.assertEqual(self.fake.sessions[-1], "DELETE /cloudapi/1.0.0/sessions/current")
+        # One that VCF Automation says it deleted, and has still: the run reads again, and fails.
+        self.fake.reset()
+        old = self.fake.install("0.1.0")
+        self.fake.keeps = True
+        code, out, err = self.run_apart("remove")
+        self.assertEqual((code, out), (1, ""), err)
+        for line in ("Not everything is removed. Left:", f"VKS Terminal 0.1.0 ({old}): still registered", "could not remove everything: run --remove again"):
+            self.assertIn(line, err)
+
+    def test_status(self):
+        """--status shows the plugin VCF Automation has and where it is published, on standard output, and changes nothing."""
+        addon = "The add-on on the Supervisors is vCenter's: install-vks-terminal-vcfa addon --status shows it"
+        code, out, err = self.run_apart("status")
+        self.assertEqual((code, err, out), (0, "", f"==> VCF Automation {self.fake.url}: VKS Terminal is not installed {addon}"))
+        old = self.fake.install("0.1.0")
+        self.fake.plugins[old]["published"] = ["acme"]
+        self.fake.install("0.1.0", name="Another plugin", vendor="someone")
+        code, out, err = self.run_apart("status")
+        self.assertEqual((code, err), (0, ""), out)
+        for line in (f"==> VCF Automation {self.fake.url}", f"VKS Terminal 0.1.0 ({old}): ready", "Published to 1 organization: acme",
+                     "Not read: this environment's settings inside the plugin (the CA, the address and the registry for toolbox pods)", addon):
+            self.assertIn(line, out)
+        self.assertNotIn("Another plugin", out)
+        self.assertNotIn("More than one", out)
+        # Two of them, which an install would replace with one.
+        self.fake.install("0.2.0")
+        self.assertRun(self.run_installer("status"), 0, "VKS Terminal 0.2.0 (urn:vcloud:uiPlugin:3): ready", "Published to 2 organizations: acme, globex",
+                       "More than one VKS Terminal is registered: an install replaces them all with one")
+        # What VCF Automation does not say, or refuses, is said, and no reason to fail: --status shows.
+        self.fake.says_tenants = False
+        self.assertRun(self.run_installer("status"), 0, "Published to: VCF Automation does not say which organizations")
+        self.fake.says_tenants = True
+        self.fake.faults = [("GET", ".*/tenants", [(403, "made-up refusal")] * 2)]
+        self.assertRun(self.run_installer("status"), 0, "Published to: could not be read: HTTP 403 made-up refusal")
+        self.assertEqual(self.fake.changes, [])
+        self.assertEqual(self.fake.sessions[-2:], ["POST /oauth/provider/token", "DELETE /cloudapi/1.0.0/sessions/current"])
+
+    def test_install_checks_what_is_there(self):
+        """An install ends with what VCF Automation has now, held against what it made."""
+        differs = ("Installed, but not everything is as an install leaves it:",
+                   "installed, but what VCF Automation has differs from what an install makes, or could not be checked (above): plugin --status shows it all again")
+        # Its closing line is what the run was asked for: it alone goes to standard output.
+        code, out, err = self.run_apart("all_orgs", positional=[str(self.folder / "plugin.zip")])
+        self.assertEqual((code, out), (0, f"Installed VKS Terminal {VERSION} (urn:vcloud:uiPlugin:1), published to every organization. "
+                                          "Users find it in the portal's navigation; a portal that was open needs a reload."), err)
+        self.assertIn("Published to 2 organizations: acme, globex", err)
+        # An organization it was not published to, whatever VCF Automation answered.
+        self.fake.reset()
+        self.fake.publishes = False
+        result = self.install(org=["acme"])
+        self.assertRun(result, 1, "Published to no organization", "the plugin is not published to organization acme", *differs)
+        self.assertNotIn("run this again", result[1])
+        # What cannot be read cannot be vouched for.
+        self.fake.reset()
+        self.fake.faults = [("GET", ".*/tenants", [(500, "made-up refusal")])]
+        self.assertRun(self.install(org=["acme"]), 1,
+                       "the organizations it is published to could not be read, so they could not be checked: HTTP 500 made-up refusal", *differs)
+        # A VCF Automation that has no answer to that question at all is not one that failed.
+        self.fake.reset()
+        self.fake.says_tenants = False
+        self.assertRun(self.install(org=["acme"]), 0, "Published to: VCF Automation does not say which organizations", "published to acme only.")
 
     def test_refuses(self):
         zipped = [str(self.folder / "plugin.zip")]
@@ -739,6 +1101,8 @@ class Plugin(Installer, unittest.TestCase):
         cases = {
             "organizations and every organization": (("all_orgs",), {"org": ["acme"], "positional": zipped}, "--org and --all-orgs cannot go together"),
             "remove for one organization": (("remove",), {"org": ["acme"]}, "--remove removes the plugin for every organization"),
+            "status with a change": (("status", "remove"), {}, "--status shows the plugin VCF Automation has, and takes no --remove, --org, --all-orgs or plugin zip"),
+            "status with a plugin": (("status",), {"positional": zipped}, "--status shows the plugin VCF Automation has"),
             "an address that is not one": (("all_orgs",), {"vcfa": "https://vcfa.example.com/provider", "positional": zipped}, "VCF Automation's address must look like https://host[:port]"),
             "an address for pods that is not one": (("all_orgs",), {"pod_vcfa": "vcfa.example.com", "positional": zipped}, "--pod-vcfa must look like https://host[:port]"),
             "an organization's name with a space": ((), {"org": ["ac me"], "positional": zipped}, "unexpected characters in the organization name"),
@@ -797,7 +1161,8 @@ class Plugin(Installer, unittest.TestCase):
     def test_resolve(self):
         self.fake.install("0.1.0")
         url = f"https://vcenter.test:{self.fake.port}"
-        self.assertRun(self.run_installer("remove", vcfa=url, resolve=f"vcenter.test:{self.fake.port}:127.0.0.1"), 0, "Removed VKS Terminal.")
+        self.assertRun(self.run_installer("remove", vcfa=url, resolve=f"vcenter.test:{self.fake.port}:127.0.0.1"), 0,
+                       "Removed: nothing of VKS Terminal is left in VCF Automation")
         self.fake.sessions = []
         code, said = self.run_installer("remove", vcfa=url)
         self.assertEqual((code, self.fake.sessions), (1, []), said)

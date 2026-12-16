@@ -24,6 +24,20 @@ PACKAGE = "vks-terminal.example.com"  # the add-on's package, and the Supervisor
 PUBLIC = "vmware-system-vks-public"
 MANAGEMENT = "/api/vcenter/namespace-management"
 ADDONS = "/apis/addons.kubernetes.vmware.com/v1alpha1"
+CLUSTERS = "/apis/cluster.x-k8s.io/v1beta2"
+IMAGES = "/apis/imagecontroller.vmware.com/v1"
+SERVICE_NAMESPACE = "svc-vks-terminal-ab1cd"  # the service's vSphere Namespace, as a Supervisor names it
+SERVICES = "vmware-system-supervisor-services"  # where vCenter keeps what it makes for a service
+# The types the installer may ask a Supervisor for, by the path of each one's API.
+TYPES = {
+    "/api/v1": ("pods", "configmaps", "serviceaccounts"),
+    ADDONS: ("addonrepositories", "addonrepositoryinstalls", "addoninstalls", "addons", "addonreleases",
+             "addonconfigdefinitions", "clusteraddons", "addonconfigs"),
+    CLUSTERS: ("clusters",),
+    "/apis/packaging.carvel.dev/v1alpha1": ("packageinstalls",),
+    "/apis/data.packaging.carvel.dev/v1alpha1": ("packages",),
+    IMAGES: ("images",),
+}
 USER, PASSWORD = "administrator@vsphere.local", "made-up"
 PROVIDER_TOKEN, ACCESS_TOKEN = "made-up-provider-token", "made-up-access-token"
 
@@ -153,17 +167,26 @@ class Fake:
 
 
 class Supervisor:
-    """One Supervisor, as the add-on's installer sees it.
+    """One Supervisor, as the add-on's installer sees it, with what VKS does on it.
 
-    `service` is the Supervisor Service on it, as [name, version, status], or None; `objects` the
-    add-on API's objects, by (plural, namespace, name); `namespaces` its vSphere Namespaces.
+    `service` is the Supervisor Service on it, as [name, version, status], or None; `objects` its
+    Kubernetes objects, by (plural, namespace, name); `namespaces` its vSphere Namespaces, and
+    `ending` those it is deleting: name -> the times they are still found.
     `configures_after` is how many times the service is asked for before it is CONFIGURED,
     `lists_after` how many times the AddonReleases are before VKS lists this version's, and
-    `lingers` how many times a deleted service or AddonRepositoryInstall is still found.
-    `appears_after` is how many times a service just installed is asked for before vCenter finds
-    it: once, as a vCenter answers "not found" straight after it took the install. `not_ready` is
-    how many times vCenter refuses to install the service yet, as it can for a service it was
-    given a moment ago."""
+    `lingers` how many times a deleted service, AddonRepositoryInstall, pod or ConfigMap is still
+    found. `appears_after` is how many times a service just installed is asked for before vCenter
+    finds it: once, as a vCenter answers "not found" straight after it took the install.
+    `not_ready` is how many times vCenter refuses to install the service yet, as it can for a
+    service it was given a moment ago.
+
+    What VKS does (reconcile): a cluster that an AddonInstall of the add-on selects gets a
+    ClusterAddon, an AddonConfig and a settings ConfigMap, and one that none selects loses them.
+    `readies_after` is how many times the ClusterAddons are listed before a new one is Ready, and
+    `leaves_after` how many times before VKS takes the add-on off a cluster. `namespace_lingers`
+    is how many times the service's vSphere Namespace is still found, being deleted, once the
+    service is uninstalled. `keeps` is whether VKS's and vCenter's own objects stay once the
+    add-on is off. `forbidden` is what the vSphere administrator may not do, as (verb, plural)."""
 
     def __init__(self, name, host):
         self.name, self.host = name, host
@@ -171,12 +194,19 @@ class Supervisor:
         self.messages = []
         self.objects = {}
         self.namespaces = {"team-a", "team-b"}
+        self.ending = {}
         self.configures_after = self.lists_after = self.lingers = 0
+        self.readies_after = self.leaves_after = self.namespace_lingers = 0
+        self.keeps = False
+        self.forbidden = {("delete", "clusteraddons"), ("delete", "addons"), ("delete", "addonreleases")}
+        self.groups = {"cluster.x-k8s.io": "v1beta2", "imagecontroller.vmware.com": "v1"}
+        self.catalog_address = "ghcr.io/b-team-hq/vks-terminal/catalog:stable"
         self.appears_after = 1
         self.not_ready = 0
         self.appears = 0  # the times a service just installed is still not found
         self.fails = ""  # why the service ends up in ERROR, if it does
         self.leaving = {}  # what was deleted and is still found: its key -> the times left
+        self.vcenters = set()  # what vCenter made for the service, and deletes with it: the objects' keys
         self.signed_in = ""
 
     def register(self, name="vks-terminal-stable", install=True):
@@ -184,12 +214,151 @@ class Supervisor:
         self.objects[("addonrepositories", PUBLIC, name)] = repository(name)
         if install:
             self.objects[("addonrepositoryinstalls", PUBLIC, name)] = {
-                "metadata": {"name": name, "namespace": PUBLIC}, "spec": {"addonRepositoryRef": {"name": name, "namespace": PUBLIC}}}
+                "metadata": {"name": name, "namespace": PUBLIC}, "spec": {"addonRepositoryRef": {"name": name, "namespace": PUBLIC}},
+                "status": {"conditions": [{"type": "Ready", "status": "True", "reason": "InfoReported"}]}}
+        self.reconcile()
 
     def enable(self, namespace, name="vks-terminal"):
         """An AddonInstall of the add-on in a vSphere Namespace."""
         self.objects[("addoninstalls", namespace, name)] = {
-            "metadata": {"name": name, "namespace": namespace}, "spec": {"addonRef": {"name": "vks-terminal", "namespace": PUBLIC}}}
+            "metadata": {"name": name, "namespace": namespace},
+            "spec": {"addonRef": {"name": "vks-terminal", "namespace": PUBLIC}, "crossNamespaceSelection": "Blocked",
+                     "clusters": [{"selector": {"matchLabels": {"vks-terminal": "enabled"}}}]},
+            "status": {"conditions": [{"type": "Reconciled", "status": "True", "reason": "ReconcileSucceeded"}]}}
+        self.reconcile()
+
+    def cluster(self, namespace, name, label=None, phase="Provisioned"):
+        """A VKS cluster, with its vks-terminal label if it has one."""
+        self.namespaces.add(namespace)
+        self.objects[("clusters", namespace, name)] = {
+            "metadata": {"name": name, "namespace": namespace, "labels": {} if label is None else {"vks-terminal": label}},
+            "status": {"phase": phase}}
+        self.reconcile()
+
+    def toolbox(self, namespace, cluster, user, pod=True):
+        """A user's toolbox for a cluster, as the page makes it: a ConfigMap, and a pod unless it ended."""
+        name = f"{cluster}-toolbox-{user}"
+        labels = {"app.kubernetes.io/name": "vks-terminal", "app.kubernetes.io/instance": name, "vks-terminal/cluster": cluster}
+        for plural in ("configmaps", "pods") if pod else ("configmaps",):
+            self.objects[(plural, namespace, name)] = {"metadata": {"name": name, "namespace": namespace, "labels": dict(labels)}}
+
+    def serve(self, name, version):
+        """What a configured Supervisor Service has on the Supervisor: its vSphere Namespace with the
+        add-on's registration, which its package makes, and vCenter's own objects for it."""
+        release = f"{name}.{version}"
+        labels = {"app.kubernetes.io/name": "vks-terminal"}
+        self.namespaces.add(SERVICE_NAMESPACE)
+        self.ending.pop(SERVICE_NAMESPACE, None)
+        self.objects[("addonrepositories", SERVICE_NAMESPACE, "vks-terminal")] = {
+            "metadata": {"name": "vks-terminal", "namespace": SERVICE_NAMESPACE, "labels": dict(labels)},
+            "spec": {"targetRepositoryName": "vks-terminal", "fetch": {"imgpkgBundle": {"imageURL": self.catalog_address}}}}
+        self.objects[("addonrepositoryinstalls", SERVICE_NAMESPACE, "vks-terminal")] = {
+            "metadata": {"name": "vks-terminal", "namespace": SERVICE_NAMESPACE, "labels": dict(labels)},
+            "spec": {"addonRepositoryRef": {"name": "vks-terminal", "namespace": SERVICE_NAMESPACE}},
+            "status": {"conditions": [{"type": "Ready", "status": "True", "reason": "InfoReported"}]}}
+        self.objects[("addoninstalls", SERVICE_NAMESPACE, "vks-terminal")] = {
+            "metadata": {"name": "vks-terminal", "namespace": SERVICE_NAMESPACE, "labels": dict(labels)},
+            "spec": {"addonRef": {"name": "vks-terminal", "namespace": PUBLIC}, "crossNamespaceSelection": "Allowed",
+                     "releaseFilter": {"ref": {"name": release, "namespace": PUBLIC}}, "stopMatchingBehavior": "Delete",
+                     "clusters": [{"selector": {"matchExpressions": [{"key": "vks-terminal", "operator": "NotIn", "values": ["disabled"]}]}}]},
+            "status": {"conditions": [{"type": "Reconciled", "status": "True", "reason": "ReconcileSucceeded"}]}}
+        for plural, made in (("packageinstalls", f"svc-{name}"), ("configmaps", f"svc-{name}.app"),
+                             ("serviceaccounts", "sa-vks-terminal-x1y2z"), ("packages", release)):
+            self.objects[(plural, SERVICES, made)] = {"metadata": {"name": made, "namespace": SERVICES}}
+            self.vcenters.add((plural, SERVICES, made))
+        self.reconcile()
+
+    def other_flavor(self):
+        """VKS Terminal for vCenter beside this one, as a Supervisor can have it: another product's
+        Supervisor Service, with its own vSphere Namespace, toolbox pods and vCenter's objects for it.
+        Its names start as this product's do."""
+        ns = "svc-vks-terminal-vcenter-ab1cd"
+        self.namespaces.add(ns)
+        toolbox = {"app.kubernetes.io/name": "vks-terminal-vcenter-toolbox", "app.kubernetes.io/part-of": "vks-terminal-vcenter"}
+        self.objects[("pods", ns, "toolbox-ann")] = {"metadata": {"name": "toolbox-ann", "namespace": ns, "labels": toolbox}}
+        self.objects[("configmaps", ns, "vks-terminal-vcenter-certificate")] = {
+            "metadata": {"name": "vks-terminal-vcenter-certificate", "namespace": ns, "labels": {"app.kubernetes.io/name": "vks-terminal-vcenter"}}}
+        for plural, made in (("packageinstalls", "svc-vks-terminal-vcenter.example.com"), ("configmaps", "svc-vks-terminal-vcenter.example.com.app"),
+                             ("serviceaccounts", "sa-vks-terminal-vcenter-x1y2z"), ("packages", "vks-terminal-vcenter.example.com.0.5.0")):
+            self.objects[(plural, SERVICES, made)] = {"metadata": {"name": made, "namespace": SERVICES}}
+        self.objects[("images", ns, "vks-terminal-vcenter-0a1b2c-v1")] = {"metadata": {"name": "vks-terminal-vcenter-0a1b2c-v1", "namespace": ns}}
+        return {k: v for k, v in self.objects.items() if "vcenter" in k[1] or "vcenter" in k[2]}
+
+    def unserve(self):
+        """What becomes of all that once the service is uninstalled: the Supervisor deletes the
+        service's vSphere Namespace with what is in it, and vCenter its own objects."""
+        for key in [k for k in self.objects if k[1] == SERVICE_NAMESPACE or (k in self.vcenters and not self.keeps)]:
+            del self.objects[key]
+        if SERVICE_NAMESPACE in self.namespaces:
+            self.namespaces.discard(SERVICE_NAMESPACE)
+            self.ending[SERVICE_NAMESPACE] = self.namespace_lingers
+        self.reconcile()
+
+    def selected(self, namespace, labels):
+        """The release a cluster gets, if an AddonInstall of the add-on selects it: the one its
+        AddonInstall pins, or this version's. None if none selects it."""
+        for (plural, ns, _), install in self.objects.items():
+            if plural != "addoninstalls" or install["spec"].get("addonRef", {}).get("name") != "vks-terminal":
+                continue
+            if install["spec"].get("crossNamespaceSelection") != "Allowed" and ns != namespace:
+                continue
+            for entry in install["spec"].get("clusters", []):
+                selector = entry.get("selector", {})
+                if all(labels.get(k) == v for k, v in selector.get("matchLabels", {}).items()) and all(
+                        labels.get(e["key"]) not in e["values"] for e in selector.get("matchExpressions", []) if e["operator"] == "NotIn"):
+                    return install["spec"].get("releaseFilter", {}).get("ref", {}).get("name") or f"{PACKAGE}.{VERSION}"
+        return None
+
+    def reconcile(self):
+        """What VKS does with the add-on's registration and its AddonInstalls: it lists the catalog's
+        releases, gives every cluster an AddonInstall selects the add-on, and takes it off the rest."""
+        registered = any(plural == "addonrepositoryinstalls" for plural, _, _ in self.objects)
+        own = {("addons", "vks-terminal"), ("addonreleases", f"{PACKAGE}.{VERSION}"), ("addonconfigdefinitions", f"{PACKAGE}.{VERSION}"),
+               ("packages", f"{PACKAGE}.{VERSION}"), ("configmaps", "vks-terminal.pkgr")}
+        for plural, name in own:
+            if registered:
+                self.objects.setdefault((plural, PUBLIC, name), {
+                    "metadata": {"name": name, "namespace": PUBLIC, "labels": {"addon.kubernetes.vmware.com/addon-name": "vks-terminal"}},
+                    "spec": {"addonRef": {"name": "vks-terminal"}}})
+            elif not self.keeps:
+                self.objects.pop((plural, PUBLIC, name), None)
+        for (plural, namespace, name), cluster in list(self.objects.items()):
+            if plural != "clusters":
+                continue
+            key = ("clusteraddons", namespace, f"{name}-vks-terminal")
+            release = self.selected(namespace, cluster["metadata"]["labels"])
+            addon = self.objects.get(key)
+            if release and (addon is None or addon["status"]["releaseRef"]["name"] != release):
+                labels = {"addon.kubernetes.vmware.com/addon-name": "vks-terminal", "cluster.x-k8s.io/cluster-name": name}
+                self.objects[key] = {"metadata": {"name": key[2], "namespace": namespace, "labels": dict(labels)},
+                                     "spec": {"addonRef": {"name": "vks-terminal", "namespace": PUBLIC}, "clusterName": name},
+                                     "status": {"releaseRef": {"name": release, "namespace": PUBLIC}}, "waits": self.readies_after}
+                self.objects.setdefault(("addonconfigs", namespace, key[2]), {
+                    "metadata": {"name": key[2], "namespace": namespace, "labels": dict(labels),
+                                 "annotations": {"clusteraddon.addons.kubernetes.vmware.com/owned-for-deletion": "true"}}})
+                self.objects[("configmaps", namespace, key[2])] = {
+                    "metadata": {"name": key[2], "namespace": namespace}, "data": {"addonVersion": release.rsplit(PACKAGE + ".", 1)[-1]}}
+            elif release and addon is not None:
+                addon.pop("leaves", None)
+            elif not release and addon is not None and "leaves" not in addon:
+                addon["leaves"] = self.leaves_after
+        self.passes(0)
+
+    def passes(self, reads):
+        """`reads` more times the ClusterAddons were listed: a new one gets nearer to Ready, and one
+        that VKS takes off its cluster nearer to gone, with the AddonConfig VKS may delete and the
+        settings ConfigMap."""
+        for key, addon in [(k, o) for k, o in self.objects.items() if k[0] == "clusteraddons"]:
+            addon["waits"] = max(0, addon.get("waits", 0) - reads)
+            if "leaves" not in addon:
+                continue
+            addon["leaves"] -= reads
+            if addon["leaves"] < 0 or (reads == 0 and addon["leaves"] == 0):
+                del self.objects[key]
+                self.objects.pop(("configmaps", key[1], key[2]), None)
+                config = self.objects.get(("addonconfigs", key[1], key[2]))
+                if config and "clusteraddon.addons.kubernetes.vmware.com/owned-for-deletion" in config["metadata"].get("annotations", {}):
+                    del self.objects[("addonconfigs", key[1], key[2])]
 
     def has(self, plural):
         return sorted(f"{ns}/{name}" for (p, ns, name) in self.objects if p == plural)
@@ -228,8 +397,11 @@ class FakeVCenter(Fake):
 
     def install(self, supervisor=None, version="0.1.0", status="CONFIGURED", name=PACKAGE):
         """The Supervisor Service as an earlier run left it."""
-        (supervisor or self.supervisor).service = [name, version, status]
+        supervisor = supervisor or self.supervisor
+        supervisor.service = [name, version, status]
         self.catalog.setdefault(name, {"state": "ACTIVATED", "versions": {}})["versions"][version] = "ACTIVATED"
+        if status == "CONFIGURED":
+            supervisor.serve(name, version)
 
     def session(self, method, path):
         return path in ("/api/session", "/wcp/login")
@@ -239,7 +411,7 @@ class FakeVCenter(Fake):
             host = headers.get("Host", "").rsplit(":", 1)[0] if ":" in headers.get("Host", "") else headers.get("Host", "")
             for supervisor in self.supervisors.values():
                 if supervisor.host == host:
-                    return self.kubernetes(supervisor, method, path, body, headers)
+                    return self.kubernetes(supervisor, method, path, query, body, headers)
             return 500, {"message": f"no Supervisor is at {host}"}
         if method == "GET" and path == "/":
             return 200, {}
@@ -268,6 +440,8 @@ class FakeVCenter(Fake):
     def management(self, method, path, query, body):
         missing = 404, {"error_type": "NOT_FOUND", "messages": [{"default_message": f"{path} was not found"}]}
         request = json.loads(body) if body else {}
+        if path == "/supervisor-services" and method == "GET":
+            return 200, [{"supervisor_service": name, "state": service["state"]} for name, service in self.catalog.items()]
         if path == "/supervisors/summaries":
             return 200, {"items": [{"supervisor": i, "info": {"name": s.name, "APIEndpoint": self.endpoint(s)}}
                                    for i, s in self.supervisors.items()]}
@@ -308,6 +482,7 @@ class FakeVCenter(Fake):
             if method == "DELETE":
                 supervisor.service = None
                 supervisor.leaving[key] = supervisor.lingers
+                supervisor.unserve()
                 return 204, None
             if supervisor.service[2] == "CONFIGURING":
                 if supervisor.waits > 0:
@@ -316,6 +491,12 @@ class FakeVCenter(Fake):
                     supervisor.service[2], supervisor.messages = "ERROR", [{"default_message": supervisor.fails}]
                 else:
                     supervisor.service[2] = "CONFIGURED"
+                    # The catalog the service's package registers is the one in the file vCenter was given.
+                    for text in self.packages:
+                        named = re.search(r"catalog: (\S+)", text)
+                        if named and f"version: {supervisor.service[1]}" in text:
+                            supervisor.catalog_address = named[1]
+                    supervisor.serve(supervisor.service[0], supervisor.service[1])
             return 200, {"config_status": supervisor.service[2], "current_version": supervisor.service[1], "messages": supervisor.messages}
         if path == "/supervisor-services" and method == "POST":
             return self.add(request["carvel_spec"]["version_spec"]["content"], new=True)
@@ -365,7 +546,7 @@ class FakeVCenter(Fake):
 
     # --- A Supervisor's Kubernetes API ---
 
-    def kubernetes(self, supervisor, method, path, body, headers):
+    def kubernetes(self, supervisor, method, path, query, body, headers):
         def refuse(code, message):
             return code, {"kind": "Status", "status": "Failure", "message": message, "code": code}
 
@@ -376,24 +557,55 @@ class FakeVCenter(Fake):
             return 200, {"session_id": "test-token-" + supervisor.name}
         if headers.get("Authorization") != "Bearer test-token-" + supervisor.name:
             return refuse(401, "Unauthorized")
+        # An API group, and the version of it the Supervisor prefers.
+        match = re.fullmatch(r"/apis/([a-z0-9.-]+)", path)
+        if match and method == "GET":
+            if match[1] not in supervisor.groups:
+                return refuse(404, "the server could not find the requested resource")
+            version = supervisor.groups[match[1]]
+            return 200, {"kind": "APIGroup", "name": match[1], "preferredVersion": {"groupVersion": f"{match[1]}/{version}", "version": version}}
+        # vSphere Namespaces: one that the Supervisor is deleting is still found for a while.
+        going = {"metadata": {"deletionTimestamp": "now"}, "status": {"phase": "Terminating"}}
+        if path == "/api/v1/namespaces" and method == "GET":
+            if ("list", "namespaces") in supervisor.forbidden:
+                return refuse(403, "namespaces is forbidden")
+            # A Supervisor labels the vSphere Namespace it makes for a service with the first part of the service's name.
+            def labels(n):
+                return {"appplatform.vmware.com/serviceId": n[len("svc-"):].rsplit("-", 1)[0]} if n.startswith("svc-") else {}
+            return 200, {"items": [{"metadata": {"name": n, "labels": labels(n)}, "status": {"phase": "Active"}} for n in sorted(supervisor.namespaces)]
+                         + [{"metadata": {"name": n, "labels": labels(n), **going["metadata"]}, "status": going["status"]} for n in sorted(supervisor.ending)]}
         match = re.fullmatch(r"/api/v1/namespaces/([a-z0-9-]+)", path)
         if match and method == "GET":
-            return (200, {"metadata": {"name": match[1]}}) if match[1] in supervisor.namespaces else refuse(404, f'namespaces "{match[1]}" not found')
-        match = re.fullmatch(ADDONS + r"(?:/namespaces/([a-z0-9-]+))?/([a-z]+)(?:/([a-z0-9.-]+))?", path)
-        if not match:
+            if match[1] in supervisor.namespaces:
+                return 200, {"metadata": {"name": match[1]}, "status": {"phase": "Active"}}
+            if supervisor.ending.get(match[1], 0) > 0:
+                supervisor.ending[match[1]] -= 1
+                return 200, {"metadata": {"name": match[1], **going["metadata"]}, "status": going["status"]}
+            supervisor.ending.pop(match[1], None)
+            return refuse(404, f'namespaces "{match[1]}" not found')
+        for base, plurals in TYPES.items():
+            match = re.fullmatch(re.escape(base) + r"(?:/namespaces/([a-z0-9-]+))?/([a-z]+)(?:/([a-z0-9.-]+))?", path)
+            if match and match[2] in plurals:
+                break
+        else:
             return refuse(500, f"a call the installer must not make: {method} {path}")
         namespace, plural, name = match.groups()
+        verb = {"GET": "list" if name is None else "get", "POST": "create", "DELETE": "delete"}.get(method, method)
+        if (verb, plural) in supervisor.forbidden:
+            return refuse(403, f'{plural} is forbidden: User "{USER}" cannot {verb} resource "{plural}"')
         if plural == "addonreleases" and method == "GET" and name is None:
-            registered = any(p == "addonrepositoryinstalls" for p, _, _ in supervisor.objects)
-            if registered and supervisor.lists_after > 0:
+            if any(p == "addonrepositoryinstalls" for p, _, _ in supervisor.objects) and supervisor.lists_after > 0:
                 supervisor.lists_after -= 1
-                registered = False
-            return 200, {"items": [{"metadata": {"name": f"{PACKAGE}.{VERSION}", "namespace": PUBLIC},
-                                    "spec": {"addonRef": {"name": "vks-terminal"}}}] if registered else []}
-        if plural not in ("addonrepositories", "addonrepositoryinstalls", "addoninstalls"):
-            return refuse(500, f"a call the installer must not make: {method} {path}")
+                return 200, {"items": []}
+        if plural == "clusteraddons" and method == "GET" and name is None:
+            supervisor.passes(1)
         if name is None and method == "GET":
-            items = [o for (p, ns, _), o in sorted(supervisor.objects.items()) if p == plural and namespace in (None, ns)]
+            wanted = dict(pair.split("=", 1) for pair in urllib.parse.parse_qs(query).get("labelSelector", [""])[0].split(",") if pair)
+            items = []
+            for (p, ns, _), o in sorted(supervisor.objects.items()):
+                labels = o.get("metadata", {}).get("labels", {})
+                if p == plural and namespace in (None, ns) and all(labels.get(k) == v for k, v in wanted.items()):
+                    items.append(self.shown(plural, o))
             return 200, {"items": items}
         if name is None and method == "POST":
             sent = body.decode()
@@ -408,6 +620,7 @@ class FakeVCenter(Fake):
             if plural == "addoninstalls" and namespace not in supervisor.namespaces:
                 return refuse(404, f'namespaces "{namespace}" not found')
             supervisor.objects[key] = obj
+            supervisor.reconcile()
             return 201, obj
         key = (plural, namespace, name)
         if key not in supervisor.objects:
@@ -422,10 +635,29 @@ class FakeVCenter(Fake):
                                                                               for k, n in supervisor.leaving.items() if n > 0]):
                 return refuse(403, f"AddonRepository {name} is in use by an AddonRepositoryInstall")
             del supervisor.objects[key]
-            if plural == "addonrepositoryinstalls":
+            if plural in ("addonrepositoryinstalls", "pods", "configmaps"):
                 supervisor.leaving[key] = supervisor.lingers
+            supervisor.reconcile()
             return 200, {}
-        return 200, supervisor.objects[key]
+        return 200, self.shown(plural, supervisor.objects[key])
+
+    @staticmethod
+    def shown(plural, obj):
+        """An object as the Supervisor gives it, with what VKS says of it: that a registration is
+        ready, unless the object says otherwise itself, and whether a ClusterAddon is Ready."""
+        says = {"addonrepositoryinstalls": {"type": "Ready", "status": "True", "reason": "InfoReported"},
+                "addoninstalls": {"type": "Reconciled", "status": "True", "reason": "ReconcileSucceeded"}}
+        if plural in says and "status" not in obj:
+            return {**obj, "status": {"conditions": [says[plural]]}}
+        if "waits" not in obj:
+            return obj
+        ready = {"type": "Ready", "status": "True", "reason": "InfoReported"}
+        if obj["waits"] > 0:
+            ready = {"type": "Ready", "status": "False", "reason": "Reconciling", "message": "the add-on is being installed"}
+        if "leaves" in obj:
+            return {**{k: v for k, v in obj.items() if k not in ("waits", "leaves")},
+                    "metadata": {**obj["metadata"], "deletionTimestamp": "now"}}
+        return {**{k: v for k, v in obj.items() if k != "waits"}, "status": {**obj["status"], "conditions": [ready]}}
 
 
 def from_yaml(text):
@@ -457,7 +689,9 @@ class FakeVcfa(Fake):
     `plugins` is its UI plugins, by ID: each has what it was registered with, and `plugin_status`,
     `zip` (the upload) and `published` ("all", a list of organization names, or None). `orgs` is
     its organizations: name -> ID. `ready_after` is how many times a plugin is asked for after its
-    upload before it is ready; `unpacks` whether it gets ready at all."""
+    upload before it is ready; `unpacks` whether it gets ready at all. `says_tenants` is whether
+    it answers which organizations a plugin is published to; `publishes` whether it does what it
+    says when it is asked to publish one; and `keeps` whether a plugin that is deleted is there still."""
 
     certificate = "chain.pem"
 
@@ -467,6 +701,9 @@ class FakeVcfa(Fake):
         self.orgs = {"acme": "urn:vcloud:org:1", "globex": "urn:vcloud:org:2"}
         self.ready_after = 0
         self.unpacks = True
+        self.says_tenants = True
+        self.publishes = True
+        self.keeps = False
         self.exchanged = ""  # the provider API token given last
         self.made = 0
 
@@ -531,7 +768,7 @@ class FakeVcfa(Fake):
             plugin_id = f"urn:vcloud:uiPlugin:{self.made}"
             self.plugins[plugin_id] = {**request, "id": plugin_id, "plugin_status": "unavailable", "zip": b"", "published": None}
             return 201, {k: v for k, v in self.plugins[plugin_id].items() if k in shown}
-        match = re.fullmatch(r"/cloudapi/extensions/ui/([^/]+)(/plugin|/tenants/publishAll|/tenants/publish)?", path)
+        match = re.fullmatch(r"/cloudapi/extensions/ui/([^/]+)(/plugin|/tenants/publishAll|/tenants/publish|/tenants)?", path)
         if not match:
             return refuse(500, f"a call the installer must not make: {method} {path}")
         plugin = self.plugins.get(match[1])
@@ -542,16 +779,23 @@ class FakeVcfa(Fake):
             assert request["fileName"] == "plugin.zip", request
             plugin["size"] = request["size"]
             return 204, None, {"Link": f'<{self.url}/transfer/{match[1]}/plugin.zip>;rel="upload:default";type="application/octet-stream"'}
+        if match[2] == "/tenants" and method == "GET":
+            if not self.says_tenants:
+                return refuse(404, "No such resource")
+            names = list(self.orgs) if plugin["published"] == "all" else plugin["published"] or []
+            return 200, [{"name": name, "id": self.orgs[name]} for name in names]
         if match[2] == "/tenants/publishAll" and method == "POST":
             plugin["published"] = "all"
             return 200, []
         if match[2] == "/tenants/publish" and method == "POST":
             refs = json.loads(body)
             assert all(self.orgs.get(r["name"]) == r["id"] for r in refs), refs
-            plugin["published"] = [r["name"] for r in refs]
+            if self.publishes:
+                plugin["published"] = [r["name"] for r in refs]
             return 200, refs
         if method == "DELETE":
-            del self.plugins[match[1]]
+            if not self.keeps:
+                del self.plugins[match[1]]
             return 204, None
         if plugin["zip"] and plugin["plugin_status"] != "ready" and self.unpacks:
             if plugin["waits"] > 0:

@@ -65,11 +65,19 @@ zip you give it; one you built (`make -C installer build`) is of the version in
 
 The toolbox image is not a plugin setting: it comes from each cluster's add-on.
 
-## Remove the plugin
+## Show or remove the plugin
 
 ```bash
+./install-vks-terminal-vcfa plugin --status
 ./install-vks-terminal-vcfa plugin --remove
 ```
+
+`--status` shows the plugin VCF Automation has, its version, and the organizations it is published
+to, and changes nothing. It does not read the settings inside the installed plugin. An install ends
+with the same list, and fails if the plugin is not ready or not published to an organization that
+was asked for. `--remove` deletes the plugin for every organization, then reads the list again and
+fails if VCF Automation still has it. The add-on on the Supervisors is the other half:
+`install-vks-terminal-vcfa addon --status`.
 
 ## Build the plugin
 
