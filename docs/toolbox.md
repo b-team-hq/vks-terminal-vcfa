@@ -14,7 +14,7 @@ What a toolbox image holds, and why. To build or change the images, see
 | bash, coreutils, dtach, findutils, gawk, git, grep, jq, less, procps, sed, ssh, tar, vim-tiny, … | Ubuntu 24.04's, with every rebuild |
 
 Each CLI comes with its bash completion, where it can write one; kubectx and kubens cannot, so the
-image carries their project's. [`toolbox-info`](#toolbox-info)
+image carries their project's. [`toolbox info`](#toolbox-info)
 lists every CLI and its version. git and ssh are for
 [getting work in and out](#getting-work-in-and-out).
 
@@ -26,13 +26,13 @@ anyone was last connected if something still runs (the add-on's `toolbox.idleHou
 `toolbox.busyHours`; 0 is never). The login shell says so. Opening the terminal again makes a new
 one. Keep what matters outside the pod.
 
-## toolbox-info
+## toolbox info
 
-`toolbox-info` describes the toolbox as one document: YAML by default, coloured on a terminal
+`toolbox info` (or `toolbox-info`, the same command) describes the toolbox as one document: YAML by default, coloured on a terminal
 (unless `NO_COLOR` is set), and JSON with `-o json`, for scripts:
 
 ```bash
-toolbox-info -o json | jq -r .clis.kubernetes.kubectl
+toolbox info -o json | jq -r .clis.kubernetes.kubectl
 ```
 
 For example, in a VKS Terminal pod for a cluster `my-cluster` (VKS Terminal 0.7.0, Kubernetes
@@ -95,14 +95,17 @@ clis:
 | `clis.addOns` | The CLIs for VKS's add-ons |
 | `clis.tools` | Every other tool, vks-terminal-auth, git, jq, ssh and vi included |
 
-Every value is a string, or `null` where toolbox-info cannot tell; versions have no leading `v`.
+Every value is a string, or `null` where toolbox info cannot tell; versions have no leading `v`.
 YAML quotes a version such as `"1.36"`, so that it stays a string. In a VKS Terminal pod, two
 comment lines follow the YAML: how long kubectl acts as you, and how to use another context.
-`toolbox-info --brief` prints the two lines a login shell shows first.
+`toolbox info --brief` prints what a login shell shows first: the cluster and its Kubernetes
+version, where to find more, and when the toolbox ends by itself, if it does.
 
-toolbox-info is a Go program with no dependencies (`image/toolbox-info/`). It reads the pod's
+`toolbox` is a Go program with no dependencies (`image/toolbox/`). `toolbox info` reads the pod's
 settings and the versions the image build recorded, and asks kubectl for its contexts
-(`kubectl config view`).
+(`kubectl config view`). `toolbox start` is the image's command, the pod's first process
+([how a pod starts](architecture.md)); it refuses to run as any other process, so it is not for a
+shell.
 
 ## vks-terminal-kubeconfig
 
@@ -215,10 +218,10 @@ documentation says which istioctl versions a mesh supports.
 | Layer | Contents | Same in every image |
 | --- | --- | --- |
 | Operating system | Chiselled Ubuntu 24.04 ([below](#chiselled-ubuntu)), about 70 MB | Yes |
-| Toolbox files | `toolbox-start`, the login shell's setup, `/usr/share/doc/vks-terminal/THIRD-PARTY`, and in `/usr/local/share/vks-terminal` the CLI sets the image was built from | Yes |
+| Toolbox files | The login shell's setup, `/usr/share/doc/vks-terminal/THIRD-PARTY`, and in `/usr/local/share/vks-terminal` the CLI sets the image was built from | Yes |
 | Shared CLIs | argocd, cilium, cmctl, helm, hubble, imgpkg, istioctl, k9s, kctrl, kubectx, kubens, velero, yq, each with its licence in `/usr/share/doc/<cli>` | Yes |
 | vks-terminal-auth | `/usr/local/bin/vks-terminal-auth`, and VKS Terminal's licence and notice and Go's licence in `/usr/share/doc/vks-terminal` (two layers) | Yes |
-| toolbox-info | `/usr/local/bin/toolbox-info` | Yes |
+| toolbox | `/usr/local/bin/toolbox` (`info`, and `start`, the image's command), and `/usr/local/bin/toolbox-info`, a link to it | Yes |
 | vks-terminal-kubeconfig | `/usr/local/bin/vks-terminal-kubeconfig` | Yes |
 | vks-terminal-shell | `/usr/local/bin/vks-terminal-shell`, the command of every terminal connection | Yes |
 | vks-terminal-files | `/usr/local/bin/vks-terminal-files`, which writes the files a user uploads from the page | Yes |
@@ -230,7 +233,7 @@ every file 1970, so that builds of the same sources give the same layers.) The b
 vks-terminal-auth and the licence files from the vks-terminal-auth image of the same version:
 built from `auth/` first (a release does the same: the build is reproducible, so it is the binary the
 release publishes).
-It builds toolbox-info and vks-terminal-kubeconfig itself, from their folders in `image/`, with the
+It builds toolbox and vks-terminal-kubeconfig itself, from their folders in `image/`, with the
 Go image `auth/` builds with, once their tests pass, and vks-terminal-shell and vks-terminal-files
 the same way, from `auth/` (vks-terminal-shell shares vks-terminal-auth's code for the shell; neither
 links its credentials code).
@@ -254,9 +257,9 @@ define.
 | `EDITOR`, `VISUAL` | `vi` (vim-tiny) | `kubectl edit` and the like |
 | `KUBECONFIG` | `/home/toolbox/.kube/config` | The CLIs; `vks-terminal-auth setup` writes it |
 | `PAGER`, `LESS` | `less`, `-R` (colours shown) | The CLIs that page their output |
-| `SSL_CERT_FILE` | `/var/lib/vks-terminal/ca-certificates.crt` | Every Go CLI; `toolbox-start` writes it |
-| `VKS_TERMINAL_ENV` | `/opt/vks-terminal/vks-terminal.env` | The pod's settings, which `toolbox-start`, `toolbox-info` and vks-terminal-auth read |
-| `VKS_TERMINAL_KUBERNETES` | The image's Kubernetes version, such as `1.36` | `toolbox-info` |
+| `SSL_CERT_FILE` | `/var/lib/vks-terminal/ca-certificates.crt` | Every Go CLI; `toolbox start` writes it |
+| `VKS_TERMINAL_ENV` | `/opt/vks-terminal/vks-terminal.env` | The pod's settings, which `toolbox` and vks-terminal-auth read |
+| `VKS_TERMINAL_KUBERNETES` | The image's Kubernetes version, such as `1.36` | `toolbox info` |
 
 The image runs as user `toolbox` (1000), from `/home/toolbox`. The `Containerfile` labels each
 image with its VKS Terminal version (`org.opencontainers.image.version`), its Kubernetes version

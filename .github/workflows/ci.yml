@@ -167,17 +167,22 @@ jobs:
           persist-credentials: false
       - name: Check the CLIs' licence files against their projects
         run: image/licenses/update --check
-      - name: Test how toolbox-start ends an unused toolbox
-        run: |
-          sudo apt-get update -q && sudo apt-get install -y -q dtach
-          shellcheck image/overlay/usr/local/sbin/toolbox-start image/tests/idle
-          sudo image/tests/idle
       # JOBS: the stages that do not need each other build side by side, on the runner's four CPUs.
       - name: Build vks-terminal-auth, then the images with it
         run: make -C image JOBS=4
       # -k: an image that fails its tests does not keep the others from theirs.
       - name: Test the images
         run: make -k -C image test
+      # toolbox start, the pods' command, as an image has it: how it ends an unused toolbox.
+      - name: Test how toolbox start ends an unused toolbox
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q dtach
+          shellcheck image/tests/idle
+          image=$(podman image ls --format '{{.Repository}}:{{.Tag}}' | grep '/vks-terminal:' | sort -V | tail -n 1)
+          container=$(podman create "$image")
+          podman cp "$container:/usr/local/bin/toolbox" "$RUNNER_TEMP/toolbox"
+          podman rm "$container" >/dev/null
+          sudo image/tests/idle "$RUNNER_TEMP/toolbox"
       - name: Summary
         run: |
           { echo "### vks-terminal images"; echo '```'

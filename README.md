@@ -136,7 +136,7 @@ pod the session you are signed in to VCF Automation with, while you use the term
 sign out of the VCF Automation portal; a toolbox opened again after that needs you to sign in
 first. (VKS Terminal for vCenter differs: its server keeps a sign-in of its own, so it has **Sign
 out and delete toolbox**.)
-`toolbox-info` lists every tool and its version (`toolbox-info -o json` for scripts). Leaving the
+`toolbox info` lists every tool and its version (`toolbox info -o json` for scripts). Leaving the
 page keeps your shell running: open the terminal again to return to it.
 
 To put files from your computer into the toolbox, click **Upload files**, or drop files on the

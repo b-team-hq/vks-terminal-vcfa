@@ -17,11 +17,11 @@ command:
     exit-status: 0
     stdout:
       - "VKS toolbox for my-cluster (vSphere Namespace my-namespace), Kubernetes {{.Env.KUBERNETES}}"
-      - "kubectl, helm and k9s act as you on my-cluster while VKS Terminal is connected. Session: vks-terminal-auth status. Tools: toolbox-info"
-  # toolbox-info: the document docs/toolbox.md describes, with nothing missing (no null).
-  toolbox-info describes the toolbox, its cluster and kubectl's contexts:
+      - "kubectl, helm and k9s act as you on my-cluster while VKS Terminal is connected. Session: vks-terminal-auth status. Tools: toolbox info"
+  # toolbox info: the document docs/toolbox.md describes, with nothing missing (no null).
+  toolbox info describes the toolbox, its cluster and kubectl's contexts:
     exec: >-
-      toolbox-info -o json | jq -e --arg k "$KUBERNETES"
+      toolbox info -o json | jq -e --arg k "$KUBERNETES"
       '.kubernetes == $k and (.vksTerminal | test("^[0-9]+[.][0-9]+[.][0-9]+"))
       and .cluster == {name: "my-cluster", vSphereNamespace: "my-namespace",
       organization: "my-org", project: "default-project"}
@@ -30,21 +30,30 @@ command:
       and .kubectl.currentContext == "portal:my-cluster"
       and ([.. | select(. == null)] | length) == 0'
     exit-status: 0
-  toolbox-info lists every CLI with its version:
+  toolbox info lists every CLI with its version:
     exec: >-
-      clis=$(toolbox-info -o json | jq -r '.clis[] | keys[]') || exit 1;
+      clis=$(toolbox info -o json | jq -r '.clis[] | keys[]') || exit 1;
       for f in /usr/local/bin/*; do n=${f##*/};
-      case $n in vi|vim|toolbox-info|vks-terminal-kubeconfig|vks-terminal-shell|vks-terminal-files) continue ;; esac;
+      case $n in vi|vim|toolbox|toolbox-info|vks-terminal-kubeconfig|vks-terminal-shell|vks-terminal-files) continue ;; esac;
       echo "$clis" | grep -qxF "$n" || { echo "not listed: $n"; exit 1; }; done
     exit-status: 0
-  toolbox-info's YAML is the same document as its JSON:
+  toolbox info's YAML is the same document as its JSON:
     exec: >-
-      yaml=$(toolbox-info | yq -p yaml -o json '.' | jq -cS .) &&
-      json=$(toolbox-info -o json | jq -cS .) && [ -n "$json" ] && [ "$yaml" = "$json" ]
+      yaml=$(toolbox info | yq -p yaml -o json '.' | jq -cS .) &&
+      json=$(toolbox info -o json | jq -cS .) && [ -n "$json" ] && [ "$yaml" = "$json" ]
     exit-status: 0
-  toolbox-info refuses another format:
-    exec: toolbox-info -o xml
+  toolbox info refuses another format:
+    exec: toolbox info -o xml
     exit-status: 2
+  toolbox-info is toolbox info:
+    exec: >-
+      [ "$(toolbox-info -o json)" = "$(toolbox info -o json)" ] && [ -n "$(toolbox-info -o json)" ]
+    exit-status: 0
+  toolbox start is for PID 1 only:
+    exec: toolbox start
+    exit-status: 2
+    stderr:
+      - not for a shell
   Bash completes the CLIs:
     exec: bash -lic '__load_completion kubectl && complete -p kubectl'
     exit-status: 0

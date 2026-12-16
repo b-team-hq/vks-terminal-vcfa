@@ -17,13 +17,14 @@ import (
 	"time"
 )
 
-// env is what toolbox-info reads: the image's environment and files, and kubectl's contexts.
+// env is what toolbox info reads: the image's environment and files, and kubectl's contexts.
 type env struct {
 	kubernetes  string                 // VKS_TERMINAL_KUBERNETES: the image's Kubernetes version
 	settings    string                 // VKS_TERMINAL_ENV: a VKS Terminal pod's settings file
 	kubeconfigs []string               // KUBECONFIG's files, else ~/.kube/config
 	versions    string                 // one file per CLI, with the version the image build recorded
 	dpkg        string                 // the dpkg records of the image's Ubuntu packages
+	idle        string                 // when the toolbox ends by itself, as toolbox start wrote it
 	kubectl     func() ([]byte, error) // kubectl config view -o json
 	color       bool                   // colour the YAML
 }
@@ -41,6 +42,7 @@ func defaultEnv() env {
 		kubeconfigs: kubeconfigs,
 		versions:    "/usr/local/share/vks-terminal/versions",
 		dpkg:        "/var/lib/dpkg/status.d",
+		idle:        filepath.Join(stateDir, idleFile),
 		kubectl:     kubectlConfig,
 		color:       isTerminal(os.Stdout) && os.Getenv("NO_COLOR") == "",
 	}
@@ -123,7 +125,7 @@ func orNull(s string) any {
 	return s
 }
 
-// The parts of kubectl's configuration that toolbox-info reads.
+// The parts of kubectl's configuration that toolbox info reads.
 type kubeconfig struct {
 	CurrentContext string `json:"current-context"`
 	Contexts       []struct {
@@ -185,7 +187,7 @@ var cliGroups = map[string]string{
 	"velero": "addOns",
 }
 
-// ubuntuTools are the commands from Ubuntu packages that toolbox-info lists, by package. The
+// ubuntuTools are the commands from Ubuntu packages that toolbox info lists, by package. The
 // image build records no version for them; their dpkg records have it.
 var ubuntuTools = map[string]string{"git": "git", "jq": "jq", "ssh": "openssh-client", "vi": "vim-tiny"}
 
