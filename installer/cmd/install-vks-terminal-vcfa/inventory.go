@@ -1106,7 +1106,9 @@ func (a *addon) checkInstall(ctx context.Context, s supervisor, svc, ver string)
 	var inv *inventory
 	var differs []string
 	said := false
-	for tries := 0; ; tries++ {
+	// Ten minutes, however long vCenter and the Supervisor take to answer.
+	reading := a.limit(60, 10*time.Second)
+	for {
 		if err := a.look(ctx, s); err != nil {
 			why := "" // what vCenter or the Supervisor refused is said already
 			if !errors.Is(err, errSaid) {
@@ -1117,7 +1119,7 @@ func (a *addon) checkInstall(ctx context.Context, s supervisor, svc, ver string)
 		inv = a.read(ctx)
 		differs = a.differences(s, inv, svc, ver)
 		// Only what VKS is still doing is worth the wait: what could not be read stays unread.
-		if len(differs) == 0 || len(inv.unread) > 0 || inv.catalogWhy != "" || tries == 60 || ctx.Err() != nil {
+		if len(differs) == 0 || len(inv.unread) > 0 || inv.catalogWhy != "" || ctx.Err() != nil || !reading.again() {
 			break
 		}
 		if !said {
@@ -1134,7 +1136,7 @@ func (a *addon) checkInstall(ctx context.Context, s supervisor, svc, ver string)
 			}
 			said = true
 		}
-		a.wait(10 * time.Second)
+		a.wait(reading.pause)
 	}
 	showCatalog(a.con, inv)
 	a.show(a.con, s, inv)

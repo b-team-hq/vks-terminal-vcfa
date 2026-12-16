@@ -44,6 +44,7 @@ type tool struct {
 	stdout, stderr io.Writer
 	dialer         *trust.Dialer
 	wait           func(time.Duration)
+	now            func() time.Time // the time: the machine's, unless a test has its own
 
 	refused string // what the next call that is refused is said to be: see refusing
 }
@@ -251,17 +252,53 @@ func escape(text string) string {
 func (t *tool) poll(ctx context.Context, tries int, pause time.Duration, check func() (bool, error)) (bool, error) {
 	// The limit is the time the tries add up to, whichever comes first: a check that takes long
 	// itself, as a call to a server that is slow to answer does, counts against it.
-	end := time.Now().Add(time.Duration(tries) * pause)
+	end := t.clock().Add(time.Duration(tries) * pause)
 	for {
 		ok, err := check()
 		if ok || err != nil {
 			return ok, err
 		}
-		if tries--; tries <= 0 || ctx.Err() != nil || !time.Now().Before(end) {
+		if tries--; tries <= 0 || ctx.Err() != nil || !t.clock().Before(end) {
 			return false, nil
 		}
 		t.wait(pause)
 	}
+}
+
+// clock is the time now.
+func (t *tool) clock() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
+}
+
+// retries counts the tries of something that is tried again: tries times at most, and for no
+// longer than their pauses add up to, from the first one on. So a server that is slow to answer
+// does not stretch the wait: the time its answers take counts against it.
+type retries struct {
+	tries int
+	pause time.Duration
+	n     int // how many so far
+	end   time.Time
+	now   func() time.Time
+}
+
+// limit is retries by the tool's clock: tries times at most, pause apart.
+func (t *tool) limit(tries int, pause time.Duration) *retries {
+	return &retries{tries: tries, pause: pause, now: t.clock}
+}
+
+// again counts one more try, and is whether there may be one.
+func (r *retries) again() bool {
+	if r.n == 0 {
+		r.end = r.now().Add(time.Duration(r.tries) * r.pause)
+	}
+	if r.n >= r.tries || !r.now().Before(r.end) {
+		return false
+	}
+	r.n++
+	return true
 }
 
 // --- Trust -----------------------------------------------------------------------------------------

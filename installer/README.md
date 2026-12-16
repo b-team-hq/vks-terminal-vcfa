@@ -24,9 +24,13 @@ An install waits where vCenter needs time: up to 15 minutes for the Supervisor t
 service; while vCenter still checks a new version's signature; for up to 5 minutes while vCenter's
 service account for the service is not ready; for up to 10 minutes while it still deletes the
 vSphere Namespace the service had before, as it does straight after a `--remove`; and for a minute
-if it reports a service just installed in ERROR, which can pass. Each limit is time, not tries: a
-slow answer counts against it. While it waits for the service, a vCenter that refuses to say how
-the service is ends the wait at once, and one that does not answer, after a minute.
+if it reports a service just installed in ERROR, which can pass. The check an install ends with
+waits up to 10 minutes for VKS to have the add-on ready. A remove waits up to 5 minutes at a time
+for what it deletes to be gone, a minute for the Supervisor to start deleting the service's vSphere
+Namespace, and 10 for that to end. Each limit is time, not tries: a slow answer counts against it,
+and only what is being read when the time is up is still read to its end. While an install waits
+for the service, a vCenter that refuses to say how the service is ends the wait at once, and one
+that does not answer, after a minute.
 
 What cannot be read is not taken for nothing. A list that vCenter, the Supervisor or VCF Automation
 answers in another form than a list ends an install or a remove before it changes anything, and

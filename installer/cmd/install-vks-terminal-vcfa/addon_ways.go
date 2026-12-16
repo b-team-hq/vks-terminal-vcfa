@@ -246,29 +246,31 @@ const errorTries = 6
 // The refusals that pass with time are waited out here, each said as it starts; what is what a
 // signature check is of.
 func (a *addon) place(ctx context.Context, refused, method, path string, body []byte, what string) int {
-	for checking, deleting, notReady := 0, 0, 0; ; {
+	// Each refusal is tried again a number of times, and for no longer than those tries' waits add
+	// up to: a vCenter that is slow to answer does not stretch it.
+	checking, deleting, notReady := a.limit(signatureTries, 20*time.Second), a.limit(terminatingTries, 10*time.Second), a.limit(notReadyTries, 10*time.Second)
+	for {
 		sent, got := a.ask(ctx, a.vc, map[string]string{"vmware-api-session-id": a.session}, method,
 			"https://"+a.o.vcenter+management+path, body, "")
 		switch {
 		case got.ok() || ctx.Err() != nil:
-		case bytes.Contains(got.Body, []byte(signatureCheck)) && checking < signatureTries:
-			checking++
-			a.con.Note("vCenter is still checking the %s (try %d); waiting 20 s", what, checking)
-			a.wait(20 * time.Second)
+		case bytes.Contains(got.Body, []byte(signatureCheck)) && checking.again():
+			a.con.Note("vCenter is still checking the %s (try %d); waiting 20 s", what, checking.n)
+			a.wait(checking.pause)
 			continue
-		case bytes.Contains(got.Body, []byte(namespaceTerminating)) && deleting < terminatingTries:
-			if deleting++; deleting == 1 {
+		case bytes.Contains(got.Body, []byte(namespaceTerminating)) && deleting.again():
+			if deleting.n == 1 {
 				a.con.Note("vCenter is still deleting the vSphere Namespace the service had before: trying again every 10 s, for %d minutes at most",
 					terminatingTries*10/60)
 			}
-			a.wait(10 * time.Second)
+			a.wait(deleting.pause)
 			continue
-		case bytes.Contains(got.Body, []byte(accountNotReady)) && notReady < notReadyTries:
-			if notReady++; notReady == 1 {
+		case bytes.Contains(got.Body, []byte(accountNotReady)) && notReady.again():
+			if notReady.n == 1 {
 				a.con.Note("vCenter is not ready to install the service yet (its service account): trying again every 10 s, for %d minutes at most",
 					notReadyTries*10/60)
 			}
-			a.wait(10 * time.Second)
+			a.wait(notReady.pause)
 			continue
 		}
 		a.refusing(refused)
@@ -1297,7 +1299,9 @@ const another = "another object has this name now, made after this run read what
 // one is left goes into left, by its path.
 func (a *addon) deleteThings(ctx context.Context, things []thing, left map[string]string) {
 	asked := map[string]bool{} // by path: the Supervisor took the delete
-	for try := 1; len(things) > 0; try++ {
+	// Five minutes, however long the Supervisor takes to answer.
+	reading := a.limit(60, 5*time.Second)
+	for len(things) > 0 {
 		var waiting []thing
 		for _, t := range things {
 			if !asked[t.path] {
@@ -1330,10 +1334,10 @@ func (a *addon) deleteThings(ctx context.Context, things []thing, left map[strin
 			}
 		}
 		things = waiting
-		if len(things) == 0 || try == 60 || ctx.Err() != nil {
+		if len(things) == 0 || ctx.Err() != nil || !reading.again() {
 			return
 		}
-		a.wait(5 * time.Second)
+		a.wait(reading.pause)
 	}
 }
 
@@ -1391,13 +1395,16 @@ const (
 // that this run uninstalled the service, and ten for it to end.
 func (a *addon) namespaceAfterUninstall(ctx context.Context, ns string, uninstalled bool) (state namespaceState, why string) {
 	said := false
-	for start, end := 0, 0; ; {
+	// Each wait is limited by its tries, and by the time they add up to: a Supervisor that is slow
+	// to answer does not stretch it.
+	start, end := a.limit(namespaceStartTries, 5*time.Second), a.limit(namespaceEndTries, 5*time.Second)
+	for {
 		state, why = a.namespaceNow(ctx, ns)
 		switch {
-		case state == namespaceThere && uninstalled && start < namespaceStartTries:
-			start++
-		case state == namespaceGoing && end < namespaceEndTries:
-			end++
+		case ctx.Err() != nil:
+			return state, why
+		case state == namespaceThere && uninstalled && start.again():
+		case state == namespaceGoing && end.again():
 		default:
 			return state, why
 		}
