@@ -43,7 +43,13 @@ type tool struct {
 	stdout, stderr io.Writer
 	dialer         *trust.Dialer
 	wait           func(time.Duration)
+
+	refused string // what the next call that is refused is said to be: see refusing
 }
+
+// refusing names what the next call is to the run, such as "vCenter refused the version". If the
+// call is refused, the one line that says so starts with that, where it would name the call.
+func (t *tool) refusing(what string) { t.refused = what }
 
 var (
 	registryName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)*$`)
@@ -120,9 +126,13 @@ func reason(err error) string {
 	return err.Error()
 }
 
-// reply is the body of an answer that is a success. For any other it says why, and gives 1; for a
+// reply is the body of an answer that is a success. For any other it says why, in one line: what
+// was refused (see refusing), the HTTP code and the message in the answer. It gives 1 then; for a
 // 404 it gives 2, and says so unless missingOK.
 func (t *tool) reply(what string, a answer, missingOK bool) ([]byte, int) {
+	if t.refused != "" {
+		what, t.refused = t.refused, ""
+	}
 	switch {
 	case a.ok():
 		return a.Body, 0

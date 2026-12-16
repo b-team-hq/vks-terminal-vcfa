@@ -19,8 +19,9 @@ works.
 
 Use the installer of a [GitHub release](https://github.com/b-team-hq/vks-terminal-vcfa/releases),
 `install-vks-terminal-vcfa plugin`: it downloads that release's zip and checks it against the
-release's `SHA256SUMS`. Or give it a zip, such as [one you built](#build-the-plugin). The
-installer's source is in [installer](../installer/README.md).
+release's `SHA256SUMS`. Or give it the folder a zip is in, with `--files`, such as `--files dist`
+for [one you built](#build-the-plugin). The installer's source is in
+[installer](../installer/README.md).
 
 1. As a provider administrator, from macOS or Linux:
 
@@ -49,13 +50,14 @@ installer's source is in [installer](../installer/README.md).
    - `--yes` to answer yes to the other questions. A run outside a terminal needs `--ca` and
      `--yes`.
    - `--pod-vcfa URL` if toolbox pods reach VCF Automation at another address than browsers do.
-   - A zip, as the last argument, to install that instead of the release's.
+   - `--files DIR` to install the plugin zip in that folder (`vks-terminal-VERSION.zip`) instead of
+     the release's.
 2. Reload the tenant portal. **VKS Terminal** is at the top of Build & Deploy > Services.
 
 The installer adds these settings to the plugin (`assets/config.json`), uploads it through VCF
 Automation's provider API (`/cloudapi/extensions/ui`), and replaces an installed VKS Terminal.
 `plugin --help` lists every option. An installer of a release installs that release's zip, or the
-zip you give it; one you built (`make -C installer build`) is of the version in
+one in the folder you give it; one you built (`make -C installer build`) is of the version in
 [`../VERSION`](../VERSION), and downloads that release's.
 
 ## Change its settings

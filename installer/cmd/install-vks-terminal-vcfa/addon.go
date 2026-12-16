@@ -45,7 +45,7 @@ const addonUsage = `usage: install-vks-terminal-vcfa addon [options] [--every-cl
                         clusters labelled vks-terminal=enabled (repeatable)
   --status              show which way each Supervisor has, and everything the add-on has there:
                         its registration, each cluster's add-on, users' toolboxes
-  --remove              take whichever way the Supervisor has off it, delete every user's toolbox,
+  --remove              remove whichever way the Supervisor has, delete every user's toolbox,
                         and check that nothing of the add-on is left
   --keep-service        with --remove, keep the Supervisor Service and its versions in vCenter
 
@@ -176,6 +176,9 @@ type addon struct {
 	// The add-on's registration wherever it is, the service's own included, as the Supervisor gave
 	// it: the inventory is made of these.
 	found struct{ repos, aris, installs []any }
+
+	named      map[string]bool // the Supervisors this run has said it reached, by ID
+	unfinished string          // what a run that stops now leaves, once it has changed something
 }
 
 // supervisor is a Supervisor of vCenter's.
@@ -244,15 +247,18 @@ func (a *addon) run(ctx context.Context) error {
 	return nil
 }
 
-// end ends the vCenter session, if the run has one.
-func (a *addon) end(bool) {
-	if a.session == "" {
-		return
+// end ends the vCenter session, if the run has one, and says what a run that failed after its
+// first change leaves.
+func (a *addon) end(failed bool) {
+	if a.session != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), probeTime)
+		defer cancel()
+		call(ctx, a.vc, http.MethodDelete, "https://"+a.o.vcenter+"/api/session", map[string]string{"vmware-api-session-id": a.session}, nil)
+		a.session = ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), probeTime)
-	defer cancel()
-	call(ctx, a.vc, http.MethodDelete, "https://"+a.o.vcenter+"/api/session", map[string]string{"vmware-api-session-id": a.session}, nil)
-	a.session = ""
+	if failed && a.unfinished != "" {
+		fmt.Fprintf(a.stderr, "%s: %s: run this again\n", me, a.unfinished)
+	}
 }
 
 // check completes the options, asking for vCenter and the user if they were not given, and
@@ -283,7 +289,7 @@ func (a *addon) check() error {
 	if o.mode == "" {
 		o.mode = "every-cluster"
 		if len(o.enables) == 0 {
-			a.con.Info("Installing the add-on for every cluster, the quickstart's way (--per-namespace is the other way; --help lists every option)")
+			a.con.Info("Installing %s for every cluster (--per-namespace is the other way; --status and --remove do the rest; --help lists every option)", product)
 		}
 	}
 	if len(o.enables) > 0 && o.mode != "per-namespace" {
@@ -478,6 +484,7 @@ func (a *addon) login(ctx context.Context) error {
 	if a.password == "" {
 		return errors.New("no password")
 	}
+	a.con.Info("Signing in to vCenter %s as %s", a.o.vcenter, a.o.user)
 	got := call(ctx, a.vc, http.MethodPost, "https://"+a.o.vcenter+"/api/session", map[string]string{"Authorization": basic(a.o.user, a.password)}, nil)
 	if got.Code != http.StatusOK && got.Code != http.StatusCreated {
 		return fmt.Errorf("vCenter did not accept the login (HTTP %03d)", got.Code)
@@ -496,6 +503,7 @@ func (a *addon) login(ctx context.Context) error {
 // supervisors is the Supervisors the run is about: the one named or asked for, the only one, or
 // every one for --status.
 func (a *addon) supervisors(ctx context.Context) ([]supervisor, error) {
+	a.refusing("reading the Supervisors from vCenter")
 	body, rc := a.vcapi(ctx, http.MethodGet, "/supervisors/summaries", nil, false)
 	if rc != 0 {
 		return nil, errSaid
@@ -579,6 +587,7 @@ func (a *addon) withAddon(ctx context.Context, all []supervisor) ([]supervisor, 
 
 // connect finds the Supervisor's address, settles what verifies its certificate, and signs in.
 func (a *addon) connect(ctx context.Context, s supervisor) error {
+	a.refusing("reading Supervisor " + s.name + " from vCenter")
 	body, rc := a.vcapi(ctx, http.MethodGet, "/supervisors/"+s.id+"/summary", nil, false)
 	if rc != 0 {
 		return errSaid
@@ -624,6 +633,13 @@ func (a *addon) connect(ctx context.Context, s supervisor) error {
 		return fmt.Errorf("no session in the reply of Supervisor %s", s.name)
 	}
 	a.token = token
+	if !a.named[s.id] {
+		if a.named == nil {
+			a.named = map[string]bool{}
+		}
+		a.named[s.id] = true
+		a.con.Note("Supervisor %s (%s), API endpoint %s", s.name, s.id, a.sv)
+	}
 	return nil
 }
 
@@ -634,6 +650,7 @@ var offersAddon = regexp.MustCompile(`"vks-terminal[.]`)
 func (a *addon) look(ctx context.Context, s supervisor) error {
 	a.service, a.regs, a.aris, a.installs = nil, nil, nil, nil
 	a.found.repos, a.found.aris, a.found.installs = nil, nil, nil
+	a.refusing("reading the services on Supervisor " + s.name + " from vCenter")
 	body, rc := a.vcapi(ctx, http.MethodGet, "/supervisors/"+s.id+"/supervisor-services", nil, false)
 	if rc != 0 {
 		return errSaid
@@ -651,8 +668,9 @@ func (a *addon) look(ctx context.Context, s supervisor) error {
 			break
 		}
 	}
+	a.refusing("reading the add-on's registrations on Supervisor " + s.name + ", which needs a vSphere administrator")
 	if body, rc = a.svapi(ctx, http.MethodGet, addons+"/addonrepositories", nil, "", false); rc != 0 {
-		return fmt.Errorf("cannot read the add-on registrations of Supervisor %s: this needs a vSphere administrator", s.name)
+		return errSaid
 	}
 	var ours []string // the add-on's AddonRepositories, as NAMESPACE/NAME
 	list, _ = doc.Parse(body)
@@ -667,6 +685,7 @@ func (a *addon) look(ctx context.Context, s supervisor) error {
 			a.regs = append(a.regs, name(item))
 		}
 	}
+	a.refusing("reading the add-on's registrations on Supervisor " + s.name)
 	if body, rc = a.svapi(ctx, http.MethodGet, addons+"/addonrepositoryinstalls", nil, "", false); rc != 0 {
 		return errSaid
 	}
@@ -682,6 +701,7 @@ func (a *addon) look(ctx context.Context, s supervisor) error {
 			a.aris = append(a.aris, name(item))
 		}
 	}
+	a.refusing("reading the AddonInstalls on Supervisor " + s.name)
 	if body, rc = a.svapi(ctx, http.MethodGet, addons+"/addoninstalls", nil, "", false); rc != 0 {
 		return errSaid
 	}

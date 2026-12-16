@@ -70,7 +70,7 @@ func TestRun(t *testing.T) {
 		{"addon --status --vcenter vc.example.com --ca /nowhere/ca.pem", 1, "", "install-vks-terminal-vcfa: --ca /nowhere/ca.pem is not a PEM certificate file\n"},
 		// The default way says which it is, and a build of no release has no files of its own.
 		{"addon --vcenter vc.example.com --user u", 1, "",
-			"==> Installing the add-on for every cluster, the quickstart's way (--per-namespace is the other way; --help lists every option)\n" +
+			"==> Installing VKS Terminal's add-on for every cluster (--per-namespace is the other way; --status and --remove do the rest; --help lists every option)\n" +
 				"install-vks-terminal-vcfa: which release? Use the installer of a GitHub release, or pass --files DIR\n"},
 		{"addon --per-namespace --vcenter vc.example.com --user u --files /nowhere/", 1, "", "install-vks-terminal-vcfa: cannot read /nowhere/addonrepository.yaml\n"},
 
@@ -78,19 +78,22 @@ func TestRun(t *testing.T) {
 		{"plugin --bogus", 2, "", pluginUsage},
 		{"plugin -", 2, "", pluginUsage},
 		{"plugin --org", 1, "", "install-vks-terminal-vcfa: --org needs a value\n"},
-		{"plugin a.zip b.zip", 1, "", "install-vks-terminal-vcfa: one plugin at a time\n"},
+		// The plugin zip is no argument: it is read from --files DIR.
+		{"plugin vks-terminal-1.2.3.zip", 1, "",
+			"install-vks-terminal-vcfa: unexpected argument vks-terminal-1.2.3.zip: the plugin zip is read from a folder, with --files DIR. Nothing changed.\n"},
+		{"plugin --files", 1, "", "install-vks-terminal-vcfa: --files needs a value\n"},
 		{"plugin --org acme --all-orgs", 1, "",
-			"install-vks-terminal-vcfa: --org and --all-orgs cannot go together: pass the organizations, or --all-orgs. Changed nothing.\n"},
+			"install-vks-terminal-vcfa: --org and --all-orgs cannot go together: pass the organizations, or --all-orgs. Nothing changed.\n"},
 		{"plugin --remove --all-orgs", 1, "",
-			"install-vks-terminal-vcfa: --remove removes the plugin for every organization, and takes no --org or --all-orgs. Changed nothing.\n"},
+			"install-vks-terminal-vcfa: --remove removes the plugin for every organization, and takes no --org or --all-orgs. Nothing changed.\n"},
 		{"plugin --remove", 1, "", "install-vks-terminal-vcfa: pass --vcfa URL, or run this in a terminal\n"},
 		{"plugin --status", 1, "", "install-vks-terminal-vcfa: pass --vcfa URL, or run this in a terminal\n"},
 		{"plugin --status --remove", 1, "",
-			"install-vks-terminal-vcfa: --status shows the plugin VCF Automation has, and takes no --remove, --org, --all-orgs or plugin zip\n"},
+			"install-vks-terminal-vcfa: --status shows the plugin VCF Automation has, and takes no --remove, --org, --all-orgs or --files\n"},
 		{"plugin --status --all-orgs", 1, "",
-			"install-vks-terminal-vcfa: --status shows the plugin VCF Automation has, and takes no --remove, --org, --all-orgs or plugin zip\n"},
-		{"plugin --status plugin.zip", 1, "",
-			"install-vks-terminal-vcfa: --status shows the plugin VCF Automation has, and takes no --remove, --org, --all-orgs or plugin zip\n"},
+			"install-vks-terminal-vcfa: --status shows the plugin VCF Automation has, and takes no --remove, --org, --all-orgs or --files\n"},
+		{"plugin --status --files .", 1, "",
+			"install-vks-terminal-vcfa: --status shows the plugin VCF Automation has, and takes no --remove, --org, --all-orgs or --files\n"},
 		{"plugin --vcfa https://vcfa.example.com/provider --all-orgs", 1, "", "install-vks-terminal-vcfa: VCF Automation's address must look like https://host[:port]\n"},
 		{"plugin --vcfa http://vcfa.example.com --all-orgs", 1, "", "install-vks-terminal-vcfa: VCF Automation's address must look like https://host[:port]\n"},
 		{"plugin --vcfa vcfa.example.com", 1, "", "install-vks-terminal-vcfa: pass --org ORG or --all-orgs, or run this in a terminal\n"},
@@ -98,8 +101,8 @@ func TestRun(t *testing.T) {
 		{"plugin --vcfa vcfa.example.com --all-orgs --pod-vcfa vcfa.internal", 1, "", "install-vks-terminal-vcfa: --pod-vcfa must look like https://host[:port]\n"},
 		{"plugin --vcfa vcfa.example.com --all-orgs --registry https://mirror.example.com", 1, "",
 			"install-vks-terminal-vcfa: --registry must look like registry.example.com[:port][/path], in lower case\n"},
-		{"plugin --vcfa vcfa.example.com --all-orgs", 1, "", "install-vks-terminal-vcfa: which plugin? Give its zip, or use the installer of a GitHub release\n"},
-		{"plugin --vcfa vcfa.example.com --all-orgs /nowhere/plugin.zip", 1, "", "install-vks-terminal-vcfa: /nowhere/plugin.zip is not a plugin zip (no manifest.json)\n"},
+		{"plugin --vcfa vcfa.example.com --all-orgs", 1, "", "install-vks-terminal-vcfa: which release? Use the installer of a GitHub release, or pass --files DIR\n"},
+		{"plugin --vcfa vcfa.example.com --all-orgs --files /nowhere", 1, "", "install-vks-terminal-vcfa: cannot read the folder /nowhere\n"},
 	} {
 		var out, errors bytes.Buffer
 		code := run(strings.Fields(c.args), &out, &errors)
@@ -207,6 +210,23 @@ func TestReply(t *testing.T) {
 			t.Errorf("reply to %d %q: %d, %q, saying %q; want %d, saying %q", c.code, c.body, rc, body, said.String(), c.rc, c.says)
 		}
 	}
+	// What the call is to the run, said once: it names the next call only.
+	var said bytes.Buffer
+	t1 := &tool{stderr: &said}
+	t1.refusing("vCenter refused the install")
+	t1.reply("POST /x", answer{Code: 400, Body: []byte(`{"message":"no"}`)}, false)
+	t1.reply("GET /y", answer{Code: 403}, false)
+	if want := "install-vks-terminal-vcfa: vCenter refused the install: HTTP 400 no\ninstall-vks-terminal-vcfa: GET /y: HTTP 403\n"; said.String() != want {
+		t.Errorf("a refusal named for the run: %q, want %q", said.String(), want)
+	}
+	// A call that is answered uses the name up too.
+	said.Reset()
+	t1.refusing("reading the service from vCenter")
+	t1.reply("GET /x", answer{Code: 200}, false)
+	t1.reply("GET /y", answer{Code: 500}, false)
+	if want := "install-vks-terminal-vcfa: GET /y: HTTP 500\n"; said.String() != want {
+		t.Errorf("a name that an answered call used up: %q, want %q", said.String(), want)
+	}
 }
 
 func TestEscape(t *testing.T) {
@@ -273,6 +293,47 @@ func TestRelocate(t *testing.T) {
 		if got := string(ghcr.ReplaceAllLiteral([]byte(text), []byte("mirror.example.com:5443/vks/"))); got != want {
 			t.Errorf("relocated %q = %q, want %q", text, got, want)
 		}
+	}
+}
+
+func TestZipIn(t *testing.T) {
+	was := version
+	defer func() { version = was }()
+	version = "1.2.3"
+	folder := func(names ...string) string {
+		dir := t.TempDir()
+		for _, name := range names {
+			if err := os.WriteFile(dir+"/"+name, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	for _, c := range []struct {
+		names []string
+		want  string // the zip, or what the error says
+	}{
+		{[]string{"vks-terminal-1.2.3.zip", "supervisor-service.yaml"}, "vks-terminal-1.2.3.zip"},
+		// One of another version is what the folder holds: it is the one to install.
+		{[]string{"vks-terminal-1.0.0-rc.1.zip"}, "vks-terminal-1.0.0-rc.1.zip"},
+		// Of several, this release's.
+		{[]string{"vks-terminal-1.2.2.zip", "vks-terminal-1.2.3.zip"}, "vks-terminal-1.2.3.zip"},
+		{[]string{"vks-terminal-1.2.2.zip", "vks-terminal-1.2.4.zip"}, "has more than one plugin zip (vks-terminal-1.2.2.zip, vks-terminal-1.2.4.zip): leave the one to install"},
+		// What is not a release's plugin zip is not taken for one.
+		{[]string{"vks-terminal-auth_1.2.3_linux_amd64.tar.gz", "plugin.zip", "vks-terminal-.zip"}, "has no plugin zip (vks-terminal-VERSION.zip)"},
+		{nil, "has no plugin zip (vks-terminal-VERSION.zip)"},
+	} {
+		dir := folder(c.names...)
+		got, err := zipIn(dir)
+		if err != nil {
+			got = strings.TrimPrefix(err.Error(), dir+" ")
+		}
+		if got != c.want {
+			t.Errorf("zipIn of %v: %q, want %q", c.names, got, c.want)
+		}
+	}
+	if _, err := zipIn("/nowhere"); err == nil || err.Error() != "cannot read the folder /nowhere" {
+		t.Errorf("zipIn of a folder that is not there: %v", err)
 	}
 }
 

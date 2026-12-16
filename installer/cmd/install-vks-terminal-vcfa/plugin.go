@@ -32,7 +32,7 @@ import (
 //
 // The provider API token is exchanged for a short-lived access token, which this ends when it
 // ends, however it ends.
-const pluginUsage = `usage: install-vks-terminal-vcfa plugin [options] [--org ORG ... | --all-orgs] [PLUGIN_ZIP]
+const pluginUsage = `usage: install-vks-terminal-vcfa plugin [options] [--org ORG ... | --all-orgs]
        install-vks-terminal-vcfa plugin [options] --remove
        install-vks-terminal-vcfa plugin [options] --status
 
@@ -47,12 +47,13 @@ const pluginUsage = `usage: install-vks-terminal-vcfa plugin [options] [--org OR
                         as registry.example.com: toolbox pods pull ghcr.io/<owner>/<path> from
                         REGISTRY/<path> instead, by the same digest (default: ghcr.io)
   --resolve HOST:443:IP connect to IP for HOST, for a name this machine cannot resolve
+  --files DIR           the plugin zip, vks-terminal-VERSION.zip, from DIR (default: this
+                        release's, checked against its SHA256SUMS)
   --remove              delete the plugin, for every organization (no --org or --all-orgs), and
                         check that VCF Automation has none left
   --status              show the plugin VCF Automation has, and the organizations it is published
                         to, and change nothing (addon --status shows the add-on on the Supervisors)
   --yes                 answer yes to every question, except whether to trust a CA
-  PLUGIN_ZIP            the plugin (default: this release's, checked against its SHA256SUMS)
 
 The provider API token is VCFA_PROVIDER_TOKEN, or asked. A script that holds an access token for it
 can set VCFA_ACCESS_TOKEN instead.
@@ -71,7 +72,7 @@ var (
 // pluginOptions is what plugin's command line asks for.
 type pluginOptions struct {
 	vcfa, ca, podVcfa, registry string
-	zip                         string // PLUGIN_ZIP
+	files                       string // --files: the folder the plugin zip is in
 	orgs, resolves              []string
 	allOrgs, remove, status     bool
 	yes                         bool
@@ -96,6 +97,8 @@ func parsePlugin(args []string) (*pluginOptions, error) {
 			into = &o.podVcfa
 		case "--registry":
 			into = &o.registry
+		case "--files":
+			into = &o.files
 		case "--org", "--resolve":
 			v, err := value(args, &i)
 			if err != nil {
@@ -120,10 +123,7 @@ func parsePlugin(args []string) (*pluginOptions, error) {
 			if strings.HasPrefix(name, "-") {
 				return nil, errUsage
 			}
-			if o.zip != "" {
-				return nil, errors.New("one plugin at a time")
-			}
-			o.zip = name
+			return nil, fmt.Errorf("unexpected argument %s: the plugin zip is read from a folder, with --files DIR. Nothing changed.", name)
 		}
 		if into != nil {
 			v, err := value(args, &i)
@@ -137,13 +137,13 @@ func parsePlugin(args []string) (*pluginOptions, error) {
 	o.registry = strings.TrimSuffix(o.registry, "/")
 	// Where to publish is one choice, made before anything is asked or sent.
 	if len(o.orgs) > 0 && o.allOrgs {
-		return nil, errors.New("--org and --all-orgs cannot go together: pass the organizations, or --all-orgs. Changed nothing.")
+		return nil, errors.New("--org and --all-orgs cannot go together: pass the organizations, or --all-orgs. Nothing changed.")
 	}
 	if o.remove && (len(o.orgs) > 0 || o.allOrgs) {
-		return nil, errors.New("--remove removes the plugin for every organization, and takes no --org or --all-orgs. Changed nothing.")
+		return nil, errors.New("--remove removes the plugin for every organization, and takes no --org or --all-orgs. Nothing changed.")
 	}
-	if o.status && (o.remove || len(o.orgs) > 0 || o.allOrgs || o.zip != "") {
-		return nil, errors.New("--status shows the plugin VCF Automation has, and takes no --remove, --org, --all-orgs or plugin zip")
+	if o.status && (o.remove || len(o.orgs) > 0 || o.allOrgs || o.files != "") {
+		return nil, errors.New("--status shows the plugin VCF Automation has, and takes no --remove, --org, --all-orgs or --files")
 	}
 	return o, nil
 }
@@ -264,21 +264,54 @@ func (p *plugin) check() error {
 	return nil
 }
 
-// --- The plugin: PLUGIN_ZIP, or this release's -------------------------------------------------------
+// --- The plugin: the zip in --files DIR, or this release's -------------------------------------------
+
+// A release's plugin zip, by its name.
+var pluginZip = regexp.MustCompile(`^vks-terminal-[0-9]+[.][0-9]+[.][0-9]+[0-9A-Za-z.+-]*[.]zip$`)
+
+// zipIn is the name of the plugin zip in a folder: this release's if it is there, or the only one.
+func zipIn(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("cannot read the folder %s", dir)
+	}
+	var zips []string
+	for _, entry := range entries {
+		if !entry.IsDir() && pluginZip.MatchString(entry.Name()) {
+			zips = append(zips, entry.Name())
+		}
+	}
+	own := "vks-terminal-" + version + ".zip"
+	switch {
+	case slices.Contains(zips, own):
+		return own, nil
+	case len(zips) == 1:
+		return zips[0], nil
+	case len(zips) == 0:
+		return "", fmt.Errorf("%s has no plugin zip (vks-terminal-VERSION.zip)", dir)
+	}
+	return "", fmt.Errorf("%s has more than one plugin zip (%s): leave the one to install", dir, strings.Join(zips, ", "))
+}
 
 // load reads the plugin and its manifest. --remove and --status need no plugin: without one, they
 // go by VKS Terminal's name.
 func (p *plugin) load(ctx context.Context) error {
 	switch {
-	case p.o.zip != "":
-		p.zipName = p.o.zip
-		p.zip, _ = os.ReadFile(p.o.zip)
+	case p.o.files != "":
+		name, err := zipIn(p.o.files)
+		if err != nil {
+			return err
+		}
+		p.zipName = name
+		if p.zip, err = os.ReadFile(p.o.files + "/" + name); err != nil {
+			return fmt.Errorf("cannot read %s/%s", p.o.files, name)
+		}
 	case p.o.remove || p.o.status:
 		p.manifest = map[string]any{"name": "VKS Terminal", "vendor": "vks-terminal"}
 		return nil
 	default:
 		if version == "" {
-			return errors.New("which plugin? Give its zip, or use the installer of a GitHub release")
+			return errors.New("which release? Use the installer of a GitHub release, or pass --files DIR")
 		}
 		p.zipName = "vks-terminal-" + version + ".zip"
 		var err error
@@ -403,6 +436,7 @@ func (p *plugin) login(ctx context.Context) error {
 		if p.token == "" {
 			return errors.New("no API token")
 		}
+		p.con.Info("Signing in to VCF Automation %s with the provider API token", p.o.vcfa)
 		form := "grant_type=refresh_token&refresh_token=" + escape(p.token)
 		p.token = ""
 		got := call(ctx, p.client, http.MethodPost, p.o.vcfa+"/oauth/provider/token",
@@ -417,6 +451,8 @@ func (p *plugin) login(ctx context.Context) error {
 		// Ended when this ends, however it ends. An access token from VCFA_ACCESS_TOKEN is the
 		// caller's, and left as it is.
 		p.ownSession = tokenOK(p.bearer)
+	} else {
+		p.con.Info("Using the access token in VCFA_ACCESS_TOKEN for VCF Automation %s", p.o.vcfa)
 	}
 	if !tokenOK(p.bearer) {
 		return errors.New("no access token, or an unexpected one")
@@ -456,6 +492,7 @@ func (i installed) state() string {
 // plugin's orgsWhy.
 func (p *plugin) installedPlugins(ctx context.Context, withOrgs bool) ([]installed, error) {
 	name, vendor := written(p.manifest["name"]), written(p.manifest["vendor"])
+	p.refusing("reading the plugins from VCF Automation")
 	body, rc := p.api(ctx, http.MethodGet, "/cloudapi/extensions/ui", nil)
 	if rc != 0 {
 		return nil, errSaid
@@ -599,6 +636,7 @@ func (p *plugin) checkInstall(ctx context.Context, id, version string) error {
 // what that changes is yes.
 func (p *plugin) change(ctx context.Context) error {
 	name, vendor := written(p.manifest["name"]), written(p.manifest["vendor"])
+	p.refusing("reading the plugins from VCF Automation")
 	body, rc := p.api(ctx, http.MethodGet, "/cloudapi/extensions/ui", nil)
 	if rc != 0 {
 		return errSaid
@@ -633,6 +671,7 @@ func (p *plugin) change(ctx context.Context) error {
 		}
 	} else {
 		for _, org := range p.o.orgs {
+			p.refusing("reading organization " + org + " from VCF Automation")
 			body, rc := p.api(ctx, http.MethodGet, "/cloudapi/1.0.0/orgs?filter="+escape("name=="+org), nil)
 			if rc != 0 {
 				return errSaid
@@ -640,7 +679,7 @@ func (p *plugin) change(ctx context.Context) error {
 			found, _ := doc.Parse(body)
 			id := doc.At(found, "values", 0, "id")
 			if !truthy(id) || written(id) == "" {
-				return fmt.Errorf("VCF Automation has no organization %s. Changed nothing.", org)
+				return fmt.Errorf("VCF Automation has no organization %s. Nothing changed.", org)
 			}
 			refs = append(refs, fmt.Sprintf(`{"name":%s,"id":%s}`, compact(org), compact(written(id))))
 		}
@@ -663,18 +702,19 @@ func (p *plugin) change(ctx context.Context) error {
 	if !p.o.remove {
 		var err error
 		if prepared, err = withSettings(p.zip, settings{p.o.podVcfa, p.o.caText, p.o.registry}); err != nil {
-			return errors.New("could not add the settings to the plugin zip. Changed nothing.")
+			return errors.New("could not add the settings to the plugin zip. Nothing changed.")
 		}
 		manifest, _ := inZip(prepared, "manifest.json")
 		added, found := inZip(prepared, settingsZip)
 		if _, isJSON := doc.Parse(added); !found || !isJSON || !truthy(doc.At(first(doc.Parse(manifest)), "name")) {
-			return errors.New("the plugin zip with the settings added does not read back. Changed nothing.")
+			return errors.New("the plugin zip with the settings added does not read back. Nothing changed.")
 		}
 	}
 
 	// Remove the installed plugin.
 	for _, id := range ids {
-		p.con.Info("Removing %s %s (%s)", name, old, id)
+		p.con.Info("Removing %s %s (%s) from VCF Automation", name, old, id)
+		p.refusing("VCF Automation refused the removal")
 		if _, rc := p.api(ctx, http.MethodDelete, "/cloudapi/extensions/ui/"+id, nil); rc != 0 {
 			return errSaid
 		}
@@ -698,7 +738,8 @@ func (p *plugin) change(ctx context.Context) error {
 
 	// Register, upload and publish the prepared plugin.
 	p.unfinished = name + " is not installed now"
-	p.con.Info("Registering %s %s", name, newVersion)
+	p.con.Info("Registering %s %s in VCF Automation", name, newVersion)
+	p.refusing("VCF Automation refused the registration")
 	if body, rc = p.api(ctx, http.MethodPost, "/cloudapi/extensions/ui", registration(p.manifest)); rc != 0 {
 		return errSaid
 	}
@@ -710,8 +751,9 @@ func (p *plugin) change(ctx context.Context) error {
 	if id == "" {
 		return errors.New("VCF Automation returned no plugin ID")
 	}
+	p.con.Info("Uploading the plugin (%d bytes)", len(prepared))
 	got := p.send(ctx, http.MethodPost, "/cloudapi/extensions/ui/"+id+"/plugin", fmt.Appendf(nil, `{"fileName":"plugin.zip","size":%d}`, len(prepared)))
-	if _, rc := p.reply("POST /cloudapi/extensions/ui/"+id+"/plugin", got, false); rc != 0 {
+	if _, rc := p.reply("VCF Automation refused the upload", got, false); rc != 0 {
 		return errSaid
 	}
 	upload := uploadAddress(got.Header)
@@ -721,15 +763,16 @@ func (p *plugin) change(ctx context.Context) error {
 		}
 		return fmt.Errorf("VCF Automation gave no upload address for the plugin, or one elsewhere: %s", upload)
 	}
-	p.con.Info("Uploading the plugin (%d bytes)", len(prepared))
 	got = call(ctx, p.client, http.MethodPut, upload,
 		map[string]string{"Authorization": "Bearer " + p.bearer, "Content-Type": "application/octet-stream"}, prepared)
-	if _, rc := p.reply("PUT "+upload, got, false); rc != 0 {
+	if _, rc := p.reply("VCF Automation refused the upload", got, false); rc != 0 {
 		return errSaid
 	}
 	// VCF Automation unpacks the upload: the plugin is "unavailable" until then.
+	p.con.Info("Waiting for VCF Automation to unpack the plugin")
 	status := ""
 	ready, _ := p.poll(ctx, 60, 2*time.Second, func() (bool, error) {
+		p.refusing("reading the plugin from VCF Automation")
 		body, _ := p.api(ctx, http.MethodGet, "/cloudapi/extensions/ui/"+id, nil)
 		value, _ := doc.Parse(body)
 		status = ""
@@ -744,7 +787,10 @@ func (p *plugin) change(ctx context.Context) error {
 		}
 		return fmt.Errorf("VCF Automation did not accept the plugin (its status after 2 minutes: %s)", status)
 	}
+	p.con.Note("ready")
 	p.unfinished = name + " is installed, and not published"
+	p.con.Info("Publishing %s to %s", name, who)
+	p.refusing("VCF Automation refused to publish the plugin")
 	if p.o.allOrgs {
 		_, rc = p.api(ctx, http.MethodPost, "/cloudapi/extensions/ui/"+id+"/tenants/publishAll", nil)
 	} else {

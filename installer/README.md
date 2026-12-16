@@ -14,6 +14,17 @@ an install ends with that list held against what an install makes, and a `--remo
 reading it again: each fails if what is there is not what it should be, or cannot be read.
 [The add-on's README](../addon/README.md#status-and-remove) says what the inventory holds.
 
+What a run was asked for goes to standard output: the report of `--status`, and the line an
+install or a remove ends with. What it does on the way goes to standard error: each step, each
+wait, its questions, and what went wrong. A call that vCenter, the Supervisor or VCF Automation
+refuses is one line: what the run could not do, the HTTP status, and the message in the reply. A
+run that stops after its first change says what it leaves, and to run it again.
+
+An install waits where vCenter needs time: up to 15 minutes for the Supervisor to configure the
+service; while vCenter still checks a new version's signature; for up to 10 minutes while it still
+deletes the vSphere Namespace the service had before, as it does straight after a `--remove`; and
+for a minute if it reports a service just installed in ERROR, which can pass.
+
 The [README](../README.md#quickstart) says how to run them, and
 [security](../docs/security.md) what they trust and what they ask.
 
@@ -49,7 +60,8 @@ Each build has its version (`--version`, the project's, from `../VERSION`) and t
 is in it (`--licenses`: this project's and Go's). An installer of a release installs that release:
 it downloads the release's `supervisor-service.yaml`, `addonrepository.yaml` or plugin zip and
 checks it against the release's `SHA256SUMS`. One built without the Makefile knows no release, and
-installs only what it is given (`addon --files DIR`, `plugin PLUGIN_ZIP`).
+installs only what it is given, with `--files DIR`: the folder that holds `supervisor-service.yaml`
+or `addonrepository.yaml` for `addon`, and the plugin zip, `vks-terminal-VERSION.zip`, for `plugin`.
 
 The builds are not signed with an Apple or a Microsoft certificate. A release's `SHA256SUMS` and
 GitHub's build provenance (`gh attestation verify`) say that a file is the one the release

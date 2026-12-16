@@ -73,14 +73,14 @@ cd vks-terminal-VERSION
 installer=./install-vks-terminal-vcfa_$(uname -s)_$(uname -m)
 chmod +x "$installer"
 "$installer" addon --files . --registry REGISTRY
-"$installer" plugin --registry REGISTRY vks-terminal-VERSION.zip
+"$installer" plugin --files . --registry REGISTRY
 ```
 
 On Windows, in PowerShell, from the same folder:
 
 ```powershell
 .\install-vks-terminal-vcfa_Windows_x86_64.exe addon --files . --registry REGISTRY
-.\install-vks-terminal-vcfa_Windows_x86_64.exe plugin --registry REGISTRY vks-terminal-VERSION.zip
+.\install-vks-terminal-vcfa_Windows_x86_64.exe plugin --files . --registry REGISTRY
 ```
 
 Releases up to 0.12.0 hold the script installers instead (`install-addon`, `install-plugin` and
