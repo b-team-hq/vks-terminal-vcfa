@@ -396,9 +396,9 @@ func (a *addon) caList(ctx context.Context, config *tls.Config) ([]*x509.Certifi
 
 // --- vCenter's and the Supervisor's APIs -------------------------------------------------------------
 
-// api is one call in a session, and its reply: see reply. A body goes as JSON, unless kind says
-// otherwise, with the new line that ends it.
-func (a *addon) api(ctx context.Context, client *http.Client, session map[string]string, method, address string, body []byte, kind string, missingOK bool) ([]byte, int) {
+// ask is one call in a session: what it is, for reply, and its answer. A body goes as JSON, unless
+// kind says otherwise, with the new line that ends it.
+func (a *addon) ask(ctx context.Context, client *http.Client, session map[string]string, method, address string, body []byte, kind string) (string, answer) {
 	header := map[string]string{}
 	for name, value := range session {
 		header[name] = value
@@ -410,7 +410,13 @@ func (a *addon) api(ctx context.Context, client *http.Client, session map[string
 		header["Content-Type"] = kind
 		body = append(bytes.Clone(body), '\n')
 	}
-	return a.reply(method+" "+address, call(ctx, client, method, address, header, body), missingOK)
+	return method + " " + address, call(ctx, client, method, address, header, body)
+}
+
+// api is one call in a session, and its reply: see reply.
+func (a *addon) api(ctx context.Context, client *http.Client, session map[string]string, method, address string, body []byte, kind string, missingOK bool) ([]byte, int) {
+	what, got := a.ask(ctx, client, session, method, address, body, kind)
+	return a.reply(what, got, missingOK)
 }
 
 // vcapi calls vCenter's namespace-management API.

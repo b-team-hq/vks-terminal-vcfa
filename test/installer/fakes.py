@@ -159,7 +159,11 @@ class Supervisor:
     add-on API's objects, by (plural, namespace, name); `namespaces` its vSphere Namespaces.
     `configures_after` is how many times the service is asked for before it is CONFIGURED,
     `lists_after` how many times the AddonReleases are before VKS lists this version's, and
-    `lingers` how many times a deleted service or AddonRepositoryInstall is still found."""
+    `lingers` how many times a deleted service or AddonRepositoryInstall is still found.
+    `appears_after` is how many times a service just installed is asked for before vCenter finds
+    it: once, as a vCenter answers "not found" straight after it took the install. `not_ready` is
+    how many times vCenter refuses to install the service yet, as it can for a service it was
+    given a moment ago."""
 
     def __init__(self, name, host):
         self.name, self.host = name, host
@@ -168,6 +172,9 @@ class Supervisor:
         self.objects = {}
         self.namespaces = {"team-a", "team-b"}
         self.configures_after = self.lists_after = self.lingers = 0
+        self.appears_after = 1
+        self.not_ready = 0
+        self.appears = 0  # the times a service just installed is still not found
         self.fails = ""  # why the service ends up in ERROR, if it does
         self.leaving = {}  # what was deleted and is still found: its key -> the times left
         self.signed_in = ""
@@ -280,10 +287,19 @@ class FakeVCenter(Fake):
                 assert request["accept_unverified_service"] is True, request
                 if request["version"] not in self.catalog.get(name, {"versions": {}})["versions"]:
                     return 400, {"messages": [{"default_message": f"vCenter has no version {request['version']} of {name}"}]}
+                if supervisor.not_ready > 0:
+                    supervisor.not_ready -= 1
+                    return 500, {"messages": [{"args": [name, request["version"], match[1]], "default_message":
+                                               f"Failed to create Supervisor Service ({name}) version ({request['version']}) on cluster ({match[1]}). "
+                                               "The service account is not ready. Please try again later."}]}
+                supervisor.appears = supervisor.appears_after if method == "POST" else 0
                 supervisor.service = [name, request["version"], "CONFIGURING"]
                 supervisor.waits = supervisor.configures_after
                 return 204, None
             found = supervisor.service and supervisor.service[0] == name
+            if found and method == "GET" and supervisor.appears > 0:
+                supervisor.appears -= 1
+                return missing
             if not found and supervisor.leaving.get(key, 0) > 0:
                 supervisor.leaving[key] -= 1
                 return 200, {"config_status": "REMOVING"}

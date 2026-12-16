@@ -263,6 +263,9 @@ class Addon(Installer, unittest.TestCase):
         self.assertEqual(sup.service, [PACKAGE, VERSION, "CONFIGURED"])
         self.assertEqual(self.fake.packages, [SERVICE_FILE])
         self.assertEqual(self.fake.changes, [f"POST {CATALOG}", f"POST {SERVICE}"])
+        # vCenter does not find the service straight after it took the install: that is not an error to show.
+        self.assertIn(f"GET {SERVICE}/{PACKAGE}", [f"{c[0]} {c[1]}" for c in self.fake.calls if c[0] == "GET"])
+        self.assertNotIn("not found", result[1])
         self.signs_out()
         # Again: there already, and nothing changes.
         self.fake.changes = []
@@ -318,6 +321,25 @@ class Addon(Installer, unittest.TestCase):
         self.fake.reset()
         self.fake.supervisor.configures_after = 1000
         self.assertRun(self.run_installer("every_cluster"), 1, f"{PACKAGE} on Supervisor test is CONFIGURING after 10 minutes")
+        self.signs_out()
+
+    def test_every_cluster_waits_for_vcenter(self):
+        """vCenter can refuse to install a service it was given a moment ago, and says to try again
+        later: the installer does, and says so once."""
+        self.fake.supervisor.not_ready = 2
+        result = self.run_installer("every_cluster")
+        self.assertRun(result, 0, "vCenter is not ready to install the service yet (its service account): trying again every 10 s, for 5 minutes at most",
+                       f"Supervisor test has {PACKAGE} {VERSION}.")
+        self.assertEqual(result[1].count("vCenter is not ready"), 1)
+        self.assertNotIn("HTTP 500", result[1])
+        self.assertEqual(self.fake.changes, [f"POST {CATALOG}", *[f"POST {SERVICE}"] * 3])
+        self.signs_out()
+        # Not for ever: then it says what vCenter said.
+        self.fake.reset()
+        self.fake.supervisor.not_ready = 1000
+        self.assertRun(self.run_installer("every_cluster"), 1, f"POST https://127.0.0.1:{self.fake.port}{SERVICE}: HTTP 500 Failed to create Supervisor Service",
+                       "The service account is not ready. Please try again later.", f"vCenter did not install {PACKAGE}")
+        self.assertEqual(self.fake.changes, [f"POST {CATALOG}", *[f"POST {SERVICE}"] * 31])
         self.signs_out()
 
     # --- Per vSphere Namespace: the registration, and AddonInstalls ---

@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -112,12 +113,12 @@ func (a *addon) everyCluster(ctx context.Context, s supervisor) error {
 	on := "/supervisors/" + s.id + "/supervisor-services"
 	if cur != "" {
 		body := fmt.Sprintf(`{"version":%s,"accept_unverified_service":true}`, compact(ver))
-		if _, rc := a.vcapi(ctx, http.MethodPut, on+"/"+svc, []byte(body), false); rc != 0 {
+		if rc := a.place(ctx, http.MethodPut, on+"/"+svc, []byte(body)); rc != 0 {
 			return fmt.Errorf("vCenter did not upgrade %s", svc)
 		}
 	} else {
 		body := fmt.Sprintf(`{"supervisor_service":%s,"version":%s,"accept_unverified_service":true}`, compact(svc), compact(ver))
-		if _, rc := a.vcapi(ctx, http.MethodPost, on, []byte(body), false); rc != 0 {
+		if rc := a.place(ctx, http.MethodPost, on, []byte(body)); rc != 0 {
 			return fmt.Errorf("vCenter did not install %s", svc)
 		}
 	}
@@ -139,6 +140,33 @@ func (a *addon) everyCluster(ctx context.Context, s supervisor) error {
 	a.con.Info("Supervisor %s has %s %s. VKS reads the add-on's catalog within minutes; then every VKS cluster gets the add-on, except one labelled vks-terminal=disabled.",
 		s.name, svc, ver)
 	return nil
+}
+
+// What vCenter says when it refuses to install a service because it is not ready for it yet ("Failed
+// to create Supervisor Service (...) version (...) on cluster (...). The service account is not
+// ready. Please try again later."), and how often the request is sent again then, 10 seconds apart.
+const (
+	accountNotReady = "The service account is not ready"
+	notReadyTries   = 30
+)
+
+// place sends the request that installs the service on the Supervisor, or upgrades it there, and
+// gives what reply gives for its answer. A vCenter that was given the service only a moment ago can
+// refuse it for a while, and says to try again later: that is done here, and said once.
+func (a *addon) place(ctx context.Context, method, path string, body []byte) int {
+	for tries := 0; ; tries++ {
+		what, got := a.ask(ctx, a.vc, map[string]string{"vmware-api-session-id": a.session}, method,
+			"https://"+a.o.vcenter+management+path, body, "")
+		if got.ok() || !bytes.Contains(got.Body, []byte(accountNotReady)) || tries == notReadyTries || ctx.Err() != nil {
+			_, rc := a.reply(what, got, false)
+			return rc
+		}
+		if tries == 0 {
+			a.con.Note("vCenter is not ready to install the service yet (its service account): trying again every 10 s, for %d minutes at most",
+				notReadyTries*10/60)
+		}
+		a.wait(10 * time.Second)
+	}
 }
 
 // after is text after a separator, or nothing if there is no text.
@@ -192,9 +220,10 @@ func (a *addon) active(ctx context.Context, path string) error {
 }
 
 // configured is the state of the service on the Supervisor, and what vCenter notes about it. A
-// service in ERROR ends the run.
+// service in ERROR ends the run. vCenter does not find a service that it has just been told to
+// install, for a moment: that is the service not configured yet, and nothing to say.
 func (a *addon) configured(ctx context.Context, path, svc string) (state, notes string, err error) {
-	body, _ := a.vcapi(ctx, http.MethodGet, path, nil, false)
+	body, _ := a.vcapi(ctx, http.MethodGet, path, nil, true)
 	value, _ := doc.Parse(body)
 	state = doc.Text(doc.At(value, "config_status"))
 	var messages []string
