@@ -7,7 +7,7 @@
 #   overlay       the toolbox's own files (overlay/)
 #   clis          the CLIs every image carries, and the ones for one Kubernetes version (clis/)
 #   auth          vks-terminal-auth, from its image (AUTH_IMAGE)
-#   toolbox-info  toolbox-info, built from toolbox-info/ with Go (GO_IMAGE)
+#   toolbox       toolbox (info, and start, the pod's command), built from toolbox/ with Go (GO_IMAGE)
 #   kubeconfig    vks-terminal-kubeconfig, built from vks-terminal-kubeconfig/ with Go (GO_IMAGE)
 #   shell         vks-terminal-shell, built from ../auth (build context auth-source) with Go (GO_IMAGE)
 #   files         vks-terminal-files, built the same way
@@ -25,21 +25,21 @@ ARG GO_IMAGE
 # vks-terminal-auth, the pod's credential helper, with VKS Terminal's licence and notice.
 FROM ${AUTH_IMAGE} AS auth
 
-# toolbox-info, which describes the toolbox: formatted, vetted and tested, then built as
-# vks-terminal-auth is, with VKS Terminal's version. It uses Go's standard library only, so the
-# build downloads nothing.
-FROM ${GO_IMAGE} AS toolbox-info
+# toolbox: toolbox info, which describes the toolbox, and toolbox start, the pod's command (PID 1).
+# Formatted, vetted and tested, then built as vks-terminal-auth is, with VKS Terminal's version. It
+# uses Go's standard library only, so the build downloads nothing.
+FROM ${GO_IMAGE} AS toolbox
 ARG VERSION
 ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local GOPROXY=off
-COPY toolbox-info/ /src/
+COPY toolbox/ /src/
 WORKDIR /src
 RUN files=$(gofmt -l .); [ -z "$files" ] || { echo "gofmt: format $files" >&2; exit 1; }; \
     go vet ./... && go test -count=1 ./... \
  && go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=${VERSION}" \
-      -o /out/toolbox-info .
+      -o /out/toolbox .
 
 # vks-terminal-kubeconfig, which VKS Terminal for vCenter runs in its pods: checked and built as
-# toolbox-info is, and also from Go's standard library only.
+# toolbox is, and also from Go's standard library only.
 FROM ${GO_IMAGE} AS kubeconfig
 ARG VERSION
 ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local GOPROXY=off
@@ -54,7 +54,7 @@ RUN files=$(gofmt -l .); [ -z "$files" ] || { echo "gofmt: format $files" >&2; e
 # dtach, or returns to it. It is in ../auth's module, which make passes as the build context
 # auth-source, because vks-terminal-auth release shares its code for the shell (internal/dtach); it
 # links none of the code that handles credentials. Checked (that code only, as ../auth's make check
-# covers the rest) and built as toolbox-info is, from Go's standard library only.
+# covers the rest) and built as toolbox is, from Go's standard library only.
 FROM ${GO_IMAGE} AS shell
 ARG VERSION
 ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local GOPROXY=off
@@ -131,13 +131,13 @@ RUN echo 'toolbox:x:1000:1000:VKS toolbox:/home/toolbox:/bin/bash' >> /rootfs/et
 FROM ${UBUNTU} AS overlay
 COPY overlay/ /out/
 COPY clis/ /out/usr/local/share/vks-terminal/clis/
-# Modes set here, whatever the checkout has: files 0644, directories and toolbox-start 0755.
-RUN chmod -R u=rw,go=r,a+X /out \
- && chmod 0755 /out/usr/local/sbin/toolbox-start
-# vi and vim are vim.tiny.
+# Modes set here, whatever the checkout has: files 0644, directories 0755.
+RUN chmod -R u=rw,go=r,a+X /out
+# vi and vim are vim.tiny; toolbox-info is toolbox info, by the name it is run as.
 RUN mkdir -p /out/usr/local/bin \
- && ln -s /usr/bin/vim.tiny /out/usr/local/bin/vi && ln -s /usr/bin/vim.tiny /out/usr/local/bin/vim
-# vks-terminal-auth's version, as it reports it, which toolbox-info lists with the CLIs' (below).
+ && ln -s /usr/bin/vim.tiny /out/usr/local/bin/vi && ln -s /usr/bin/vim.tiny /out/usr/local/bin/vim \
+ && ln -s toolbox /out/usr/local/bin/toolbox-info
+# vks-terminal-auth's version, as it reports it, which toolbox info lists with the CLIs' (below).
 COPY --from=auth /vks-terminal-auth /tmp/vks-terminal-auth
 RUN mkdir -p /out/usr/local/share/vks-terminal/versions \
  && /tmp/vks-terminal-auth version | cut -d' ' -f2 > /out/usr/local/share/vks-terminal/versions/vks-terminal-auth \
@@ -169,7 +169,7 @@ RUN for f in /out/*/usr/local/bin/*; do \
       { HOME=/tmp "$f" completion bash || HOME=/tmp "$f" shell-completion bash; } > /tmp/completion 2>/dev/null; \
       if grep -q 'complete -' /tmp/completion; then mv /tmp/completion "$dir/${f##*/}"; fi; \
     done
-# Each CLI's version, which toolbox-info lists: /out/SET/usr/local/share/vks-terminal/versions/CLI.
+# Each CLI's version, which toolbox info lists: /out/SET/usr/local/share/vks-terminal/versions/CLI.
 RUN for f in /out/*/usr/local/bin/*; do \
       set=${f#/out/}; set=${set%%/*}; dir=/out/$set/usr/local/share/vks-terminal/versions; mkdir -p "$dir"; \
       v=$(aqua -c "/build/clis/$set/aqua.yaml" which --version "${f##*/}") || exit 1; \
@@ -193,7 +193,7 @@ COPY --from=os /rootfs/ /
 COPY --from=overlay /out/ /
 COPY --from=clis /out/all/ /
 COPY --from=auth /vks-terminal-auth /usr/local/bin/vks-terminal-auth
-COPY --from=toolbox-info /out/toolbox-info /usr/local/bin/toolbox-info
+COPY --from=toolbox /out/toolbox /usr/local/bin/toolbox
 COPY --from=kubeconfig /out/vks-terminal-kubeconfig /usr/local/bin/vks-terminal-kubeconfig
 COPY --from=shell /out/vks-terminal-shell /usr/local/bin/vks-terminal-shell
 COPY --from=files /out/vks-terminal-files /usr/local/bin/vks-terminal-files
@@ -231,4 +231,4 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin \
     LESS=-R
 USER 1000:1000
 WORKDIR /home/toolbox
-CMD ["/usr/local/sbin/toolbox-start"]
+CMD ["/usr/local/bin/toolbox", "start"]

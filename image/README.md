@@ -49,8 +49,8 @@ from inside:
 | [`tests/licenses.yaml`](tests/licenses.yaml) | VKS Terminal's licence and notice, every CLI's licence, and the Ubuntu packages' copyright files |
 | [`tests/scanners.yaml`](tests/scanners.yaml) | The dpkg records scanners read |
 | [`tests/git.yaml`](tests/git.yaml) | git clones, commits and pushes, its credential cache stays in memory, and ssh's agent and keys work |
-| [`tests/shell.yaml`](tests/shell.yaml) | What a user's shell needs and shows: the login shell's first lines, `toolbox-info`, bash completion, and the commands the page's shell command uses |
-| [`tests/start.yaml`](tests/start.yaml) | What `toolbox-start` leaves: the CA bundle, kubectl's context, the environment, and that the image is for its tag's Kubernetes version |
+| [`tests/shell.yaml`](tests/shell.yaml) | What a user's shell needs and shows: the login shell's first lines, `toolbox info`, bash completion, and the commands the page's shell command uses |
+| [`tests/start.yaml`](tests/start.yaml) | What `toolbox start` leaves: the CA bundle, kubectl's context, the environment, and that the image is for its tag's Kubernetes version |
 
 The image then starts twice more, without its writable volumes and with settings whose cluster CA
 is not a certificate ([`tests/bad-settings`](tests/bad-settings)), and must say `vks-terminal:
@@ -134,9 +134,9 @@ of `clis/all/aqua.yaml`, [which versions](../docs/toolbox.md#which-versions), an
 | [`Makefile`](Makefile) | Builds vks-terminal-auth, then the images; tests the images |
 | [`os/dpkg-status`](os/dpkg-status) | Writes the dpkg records scanners read ([scanning](../docs/security.md#scanning-the-image)) |
 | [`os/slices/`](os/slices/) | The Chisel slices for bash-completion and dtach |
-| [`overlay/`](overlay/) | Files the image carries as they are: `toolbox-start`, the login shell's setup, and `THIRD-PARTY`, which says where every part's licence is |
+| [`overlay/`](overlay/) | Files the image carries as they are: the login shell's setup, and `THIRD-PARTY`, which says where every part's licence is |
 | [`tests/`](tests/) | The goss tests, the pod's settings for them, `run`, which tests one image, and `check-clis`, which checks the sets against `clis.yaml`, `licenses/update` and [the guide](../docs/toolbox.md) without building (with its tests, `check_clis_test.py`) |
-| [`../auth/cmd/vks-terminal-shell/`](../auth/cmd/vks-terminal-shell/main.go) | `vks-terminal-shell`, which the build checks and builds as it does toolbox-info, from `../auth` (the build context `auth-source`, which make passes) |
+| [`../auth/cmd/vks-terminal-shell/`](../auth/cmd/vks-terminal-shell/main.go) | `vks-terminal-shell`, which the build checks and builds as it does toolbox, from `../auth` (the build context `auth-source`, which make passes) |
 | [`../auth/cmd/vks-terminal-files/`](../auth/cmd/vks-terminal-files/main.go) | `vks-terminal-files`, which writes the files a user uploads from the page; checked and built as `vks-terminal-shell` is |
-| [`toolbox-info/`](toolbox-info/) | `toolbox-info`, in Go with no dependencies ([what it shows](../docs/toolbox.md#toolbox-info)). The build checks it (`gofmt`, `go vet`, `go test`) and builds it in the Go image `../auth` pins. |
+| [`toolbox/`](toolbox/) | `toolbox`, in Go with no dependencies: `toolbox info` ([what it shows](../docs/toolbox.md#toolbox-info); `toolbox-info` is a link to it) and `toolbox start`, the image's command. The build checks it (`gofmt`, `go vet`, `go test`) and builds it in the Go image `../auth` pins. |
 | [`vks-terminal-kubeconfig/`](vks-terminal-kubeconfig/) | `vks-terminal-kubeconfig`, checked and built in the same way ([what it does](../docs/toolbox.md#vks-terminal-kubeconfig)) |

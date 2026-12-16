@@ -7,5 +7,5 @@
 	helper = cache --timeout=900
 [http]
 	# The CAs every CLI in the toolbox trusts: the image's public CAs and the toolbox CA, as
-	# toolbox-start writes them (SSL_CERT_FILE, which git does not read).
+	# toolbox start writes them (SSL_CERT_FILE, which git does not read).
 	sslCAInfo = /var/lib/vks-terminal/ca-certificates.crt

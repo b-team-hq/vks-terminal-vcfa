@@ -1,16 +1,16 @@
 The VKS toolbox image: what it holds, and where the licence of each part is.
 
-VKS Terminal: toolbox-start, toolbox-info, the login shell's setup, vks-terminal-auth,
+VKS Terminal: toolbox (and toolbox-info, a link to it), the login shell's setup, vks-terminal-auth,
   vks-terminal-kubeconfig, vks-terminal-shell and vks-terminal-files
   © Broadcom, under the Apache License 2.0: LICENSE and NOTICE in this folder.
-  vks-terminal-auth, toolbox-info, vks-terminal-kubeconfig, vks-terminal-shell and
+  vks-terminal-auth, toolbox, vks-terminal-kubeconfig, vks-terminal-shell and
   vks-terminal-files statically link
   Go's standard library,
   whose licence is go.LICENSE here.
 
 The CLIs in /usr/local/bin (kubectl, helm, k9s and the others)
   Each CLI's licence and notice files, from its project's source at the version the image carries:
-  /usr/share/doc/CLI/. The versions: toolbox-info, or /usr/local/share/vks-terminal/versions/CLI.
+  /usr/share/doc/CLI/. The versions: toolbox info, or /usr/local/share/vks-terminal/versions/CLI.
   The bash completions of kubectx and kubens, in /usr/share/bash-completion/completions, are their
   project's (ahmetb/kubectx), under its licence in /usr/share/doc/kubectx/.
 

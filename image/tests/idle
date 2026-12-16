@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2317,SC2016 # functions are called through check; the inner script expands in its own shell
-# idle: tests how toolbox-start ends an unused pod (its idle settings, toolbox-idle.env), outside the
-# image. Each case runs toolbox-start as PID 1 of its own PID namespace, as in a pod, with hours of a
-# few seconds, and connects to it with nsenter, whose processes have parent 0 there, like kubectl
-# exec's. It needs unshare, nsenter and dtach (CI installs dtach), and runs as root or with user
-# namespaces.
+# idle TOOLBOX: tests how `toolbox start` ends an unused pod (its idle settings, toolbox-idle.env),
+# outside the image. TOOLBOX is the toolbox binary: a build of ../toolbox (go build -o /tmp/toolbox
+# ./image/toolbox), or the image's (CI copies it out). Each case runs `toolbox start` as PID 1 of its
+# own PID namespace, as in a pod, with hours of a few seconds, and connects to it with nsenter, whose
+# processes have parent 0 there, like kubectl exec's. It needs unshare, nsenter and dtach (CI
+# installs dtach), and runs as root or with user namespaces.
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
-start=$here/../overlay/usr/local/sbin/toolbox-start
+if [ $# != 1 ] || [ ! -x "$1" ]; then echo "usage: idle TOOLBOX (the toolbox binary)" >&2; exit 2; fi
+toolbox=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 for tool in unshare nsenter dtach; do
   command -v "$tool" >/dev/null || { echo "idle: needs $tool" >&2; exit 2; }
 done
@@ -22,7 +23,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# begin IDLE_FILE_CONTENT: starts toolbox-start as PID 1 of a new PID namespace, with that idle file
+# begin IDLE_FILE_CONTENT: starts `toolbox start` as PID 1 of a new PID namespace, with that idle file
 # (none if '-'), an hour of 2 seconds and a look every half second; waits until it is ready.
 begin() {
   rm -rf "$tmp/case" && mkdir -p "$tmp/case/settings" "$tmp/case/home"
@@ -31,7 +32,7 @@ begin() {
   unshare "${userns[@]}" --pid --fork --mount --mount-proc --kill-child -- bash -c '
     mount -t tmpfs tmpfs /var/lib && mkdir /var/lib/vks-terminal &&
       HOME=$1 VKS_TERMINAL_ENV=$2/vks-terminal.env VKS_TERMINAL_IDLE_HOUR=2 VKS_TERMINAL_IDLE_POLL=0.5 \
-      exec "$3"' idle "$tmp/case/home" "$tmp/case/settings" "$start" \
+      exec "$3" start' idle "$tmp/case/home" "$tmp/case/settings" "$toolbox" \
     > "$tmp/case/log" 2>&1 &
   pid=$!
   for _ in $(seq 50); do
@@ -39,7 +40,7 @@ begin() {
     sleep 0.1
   done
   inner=$(pgrep -P "$pid" | head -1)
-  [ -n "$inner" ] || { echo "-- toolbox-start did not start"; cat "$tmp/case/log"; exit 1; }
+  [ -n "$inner" ] || { echo "-- toolbox start did not start"; cat "$tmp/case/log"; exit 1; }
 }
 
 # inside COMMAND...: runs COMMAND in the namespace, in the background, as a connection (parent 0).
@@ -48,7 +49,7 @@ inside() {
     >/dev/null 2>&1 &
 }
 
-# ends_within SECONDS: whether toolbox-start exits 0 within SECONDS.
+# ends_within SECONDS: whether toolbox start exits 0 within SECONDS.
 ends_within() {
   local end=$((SECONDS + $1))
   while [ "$SECONDS" -lt "$end" ]; do
@@ -63,7 +64,7 @@ ends_within() {
   return 1
 }
 
-# runs_for SECONDS: whether toolbox-start is still running after SECONDS.
+# runs_for SECONDS: whether toolbox start is still running after SECONDS.
 runs_for() { sleep "$1"; kill -0 "$pid" 2>/dev/null; }
 
 check() {
@@ -148,5 +149,20 @@ case_zero() {
   runs_for 4
 }
 check 'both 0: the pod never ends by itself' case_zero
+
+case_reaped() {
+  begin -
+  inside sh -c 'sleep 0.3 >/dev/null 2>&1 &'
+  sleep 2
+  ! nsenter "${userns[@]/--map-root-user/--preserve-credentials}" -t "$inner" --pid --mount -- \
+    sh -c 'cat /proc/[0-9]*/stat 2>/dev/null' | awk '{print $3}' | grep -qx Z
+}
+check 'a job handed to PID 1 is reaped when it ends' case_reaped
+
+case_term() {
+  begin -
+  kill -TERM "$inner" && ends_within 2
+}
+check 'SIGTERM (the pod deleted) ends it at once, with exit 0' case_term
 
 exit "$failed"

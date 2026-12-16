@@ -10,7 +10,7 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
 | --- | --- | --- |
 | [add-on](../addon/README.md) | The Supervisor (VKS) | Makes ConfigMap `<cluster>-vks-terminal` in the cluster's vSphere Namespace, with `imageRepository` and `addonVersion`: the switch the page reads. Binds VCF Automation groups to cluster roles in the cluster. |
 | [auth](../auth/README.md) | The toolbox pod | Keeps the user's portal session token, writes the kubectl contexts, and gets the cluster certificate. |
-| [image](../image/README.md) | The toolbox pod | Every CLI, and the pod's start (`toolbox-start`). |
+| [image](../image/README.md) | The toolbox pod | Every CLI, and the pod's start (`toolbox start`). |
 | [portal](../portal/README.md) | The user's browser | Lists the user's clusters, creates the user's toolbox pod as that user, and runs the terminal. |
 
 ## From a click to a shell
@@ -28,7 +28,7 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
    pod's settings. The image is the add-on's `imageRepository`, tagged with the cluster's
    Kubernetes minor version and the plugin's version: `spec.topology.version` `v1.36.6+vmware.2`
    and plugin 0.7.0 give `:1.36-0.7.0`.
-3. **The pod starts.** `toolbox-start`, the image's command, checks the writable volumes, writes the
+3. **The pod starts.** `toolbox start`, the image's command, checks the writable volumes, writes the
    CA bundle (the image's public CAs plus `ca.crt`) and runs `vks-terminal-auth setup`, which
    writes the kubectl contexts. It then prints `vks-terminal: ready`, or, if a volume is not
    writable, `ca.crt` is not a PEM certificate or `vks-terminal-auth setup` fails, why and
@@ -72,8 +72,8 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
   credential but the user's to fall back on.
 - **No reservations.** Its 2 CPUs, 2 GiB of memory and 4 GiB of disk are limits, with zero CPU and
   memory requests: a vSphere Pod's requests become vSphere reservations.
-- **Ends by itself when unused.** `toolbox-start`, the pod's PID 1, looks at the pod's processes
-  once a minute. A process whose parent is 0 is a connection (the page's terminal and commands, or
+- **Ends by itself when unused.** `toolbox start`, the pod's PID 1, looks at the pod's processes
+  (`/proc`) once a minute, and reaps every process handed to it. A process whose parent is 0 is a connection (the page's terminal and commands, or
   a user's own `kubectl exec`); each dtach shell and the shell at its prompt are what an unused
   toolbox has; anything else (a job under the shell, or one handed to PID 1 with `nohup` or `&`)
   is work. After `toolbox.idleHours` (8) with no connection and no work, or `toolbox.busyHours`
@@ -83,7 +83,7 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
   cannot delete itself (it has no service account token), so the ended pod stays listed, as
   "Ended (unused)", until the user opens the terminal again or removes it. The hours come from the
   add-on through the page, in the ConfigMap's `toolbox-idle.env` (`IDLE_HOURS='8'` and
-  `BUSY_HOURS='24'`, digits only; toolbox-start reads it, never runs it, and a file not like that
+  `BUSY_HOURS='24'`, digits only; toolbox start reads it, never runs it, and a file with any other line
   turns the end off). That key is the one the check above leaves out: it only says when the pod
   ends itself, which a user who can exec into it can bring about or put off anyway, and a pod keeps
   the hours it was made with when the add-on's change. A pod without the file (VKS Terminal for
@@ -152,10 +152,10 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
   sign-in of its own that could supply a new pod, so there one button does both: **Sign out and
   delete toolbox**.)
 
-A login shell first shows two lines (`toolbox-info --brief`): the cluster, its vSphere Namespace
-and Kubernetes version, and a pointer to `toolbox-info`, which describes the toolbox as YAML or
-JSON: the cluster, kubectl's contexts, and the CLIs with their versions
-([toolbox-info](toolbox.md#toolbox-info)).
+A login shell first shows `toolbox info --brief`: the cluster, its vSphere Namespace and
+Kubernetes version, when the toolbox ends by itself (if it does), and a pointer to `toolbox info`,
+which describes the toolbox as YAML or JSON: the cluster, kubectl's contexts, and the CLIs with
+their versions ([toolbox info](toolbox.md#toolbox-info)).
 
 ## Uploads
 
