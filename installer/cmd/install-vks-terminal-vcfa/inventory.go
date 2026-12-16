@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -42,8 +43,15 @@ const (
 	packages        = "/apis/data.packaging.carvel.dev/v1alpha1"
 	// Where vCenter keeps what it makes for a Supervisor Service.
 	services = "vmware-system-supervisor-services"
-	// Users' toolboxes, pods and ConfigMaps: the label the page gives them.
+	// The add-on's label: on users' toolboxes, pods and ConfigMaps, which the page lists by it, and,
+	// from the add-on's own template, on a cluster's settings ConfigMap. So it finds candidates
+	// only: see toolbox.
+	nameLabel    = "app.kubernetes.io/name"
 	toolboxQuery = "?labelSelector=app.kubernetes.io%2Fname%3Dvks-terminal"
+	// What else the page gives each toolbox: its own name, the cluster it is for, and its user.
+	instanceLabel       = "app.kubernetes.io/instance"
+	toolboxClusterLabel = "vks-terminal/cluster"
+	toolboxUser         = "vks-terminal/user"
 	// A list of names and labels only, for a type that a Supervisor can have thousands of.
 	namesOnly = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
 )
@@ -70,6 +78,7 @@ func serviceAccount(name string) bool { return madeFor("sa-", name) }
 // thing is one object of the Supervisor's, as the inventory shows it.
 type thing struct {
 	kind, namespace, name string
+	uid                   string // which object of that name it is: a delete is of this one, and never of another made under its name
 	path                  string // in the Supervisor's Kubernetes API
 	state                 string // what it says of itself, as Ready or "not Ready: why"; empty if it says nothing
 	ready                 bool   // whether that is what an install leaves
@@ -104,7 +113,8 @@ type cluster struct {
 	namespace, name string
 	listed          bool   // whether the Supervisor lists the cluster; false for one that only an object is named for
 	label           string // its vks-terminal label; empty if it has none
-	unready         string // why an install does not wait for it; empty if it does
+	unready         string // why it has no add-on yet, as far as the cluster says; empty if it is provisioned
+	deleting        bool   // being deleted: VKS takes the add-on off it, and an install does not wait for it
 	selected        bool   // whether an AddonInstall of the add-on selects it
 	pinned          string // the release that AddonInstall pins; empty if it pins none
 	addon           *thing // its ClusterAddon
@@ -112,7 +122,9 @@ type cluster struct {
 	config          *thing // its AddonConfig
 	kept            bool   // whether the AddonConfig stays when the ClusterAddon goes
 	settings        *thing // its settings ConfigMap, which the page reads
+	settingsVersion string // the add-on's version the settings ConfigMap is of
 	settingsWhy     string // why the settings ConfigMap could not be read
+	foreign         bool   // whether a ConfigMap of the settings' name is there that is not the add-on's
 }
 
 // catalogService is a VKS Terminal Supervisor Service in vCenter's list, with its versions.
@@ -136,6 +148,8 @@ type inventory struct {
 	others       int        // the clusters that are neither
 	pods         []thing    // users' toolbox pods
 	configMaps   []thing    // and their ConfigMaps
+	shared       []string   // catalogs that offer the add-on beside other packages: not VKS Terminal's
+	unsure       []string   // what is named or labelled like something of VKS Terminal's, and is not shown to be: nobody's to delete here
 
 	vks      []string // VKS's own objects for the add-on, by kind
 	vcenters []string // vCenter's own objects for the service, by kind
@@ -143,6 +157,17 @@ type inventory struct {
 
 	unread  []string // what of VKS Terminal's own could not be read, and why
 	skipped []string // what of the rest could not be read, and why
+}
+
+// unknown is what of VKS Terminal's own could not be read, vCenter's list of services included:
+// what is not read is not known to be absent, so a remove decides nothing by an inventory that has
+// any.
+func (inv *inventory) unknown() []string {
+	lines := slices.Clone(inv.unread)
+	if inv.catalogWhy != "" {
+		lines = append(lines, "vCenter's Supervisor Services: "+inv.catalogWhy)
+	}
+	return lines
 }
 
 // --- Reading ---------------------------------------------------------------------------------------
@@ -174,18 +199,63 @@ func (a *addon) fromSupervisor(ctx context.Context, path, accept string) (body [
 	return a.quiet(ctx, a.svc, map[string]string{"Authorization": "Bearer " + a.token}, "https://"+a.sv+path, accept)
 }
 
-// items is the objects of a list in the Supervisor's Kubernetes API. A type the Supervisor does
-// not have has none. why is why the Supervisor did not say; it is empty if it did.
+// items is the objects of a list in the Supervisor's Kubernetes API. A type of another API that
+// the Supervisor does not have has none; Kubernetes' own types it always has. why is why the
+// Supervisor did not say; it is empty if it did. An answer that is not a list is no answer: what
+// cannot be read is not a list of nothing.
 func (a *addon) items(ctx context.Context, path, accept string) (items []any, why string) {
 	body, missing, why := a.fromSupervisor(ctx, path, accept)
-	if missing || why != "" {
+	switch {
+	case why != "":
 		return nil, why
+	case missing && strings.HasPrefix(path, "/api/v1/"):
+		return nil, "not found"
+	case missing:
+		return nil, ""
 	}
-	value, ok := doc.Parse(body)
-	if _, isList := doc.At(value, "items").([]any); !ok || (!isList && doc.At(value, "items") != nil) {
-		return nil, "an answer that is not a list"
+	items, ok := kubeList(body)
+	if !ok {
+		return nil, "an answer that is not a list this installer can read"
 	}
-	return doc.List(doc.At(value, "items")), ""
+	return items, ""
+}
+
+// kubeList is the objects of a Kubernetes list. ok is false for an answer of another form, and for
+// a list with an object that has no name.
+func kubeList(body []byte) (items []any, ok bool) {
+	value, parsed := doc.Parse(body)
+	object, isObject := value.(map[string]any)
+	if !parsed || !isObject {
+		return nil, false
+	}
+	switch list := object["items"].(type) {
+	case []any:
+		items = list
+	case nil:
+		// A list of nothing may leave its items out, if it says that it is a list.
+		if !strings.HasSuffix(doc.Text(object["kind"]), "List") {
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+	for _, item := range items {
+		if name(item) == "" {
+			return nil, false
+		}
+	}
+	return items, true
+}
+
+// placed is why a list of objects that each have a namespace is not one: an object without it
+// cannot be told from another of its name. It is empty if every object has one.
+func placed(items []any) string {
+	for _, item := range items {
+		if namespace(item) == "" {
+			return "an answer with an object that has no namespace"
+		}
+	}
+	return ""
 }
 
 // groupPath is the path of an API group's preferred version on the Supervisor, as
@@ -209,6 +279,80 @@ func label(object any, key string) string {
 }
 func going(object any) bool {
 	return doc.Text(doc.At(object, "metadata", "deletionTimestamp")) != ""
+}
+func uid(object any) string { return doc.Text(doc.At(object, "metadata", "uid")) }
+
+// --- Whose an object is ------------------------------------------------------------------------------
+//
+// A name or a label of the add-on's does not make an object the add-on's: anyone can give either to
+// anything. Each kind is told by what VKS, the add-on's template or the page writes on its own, and
+// what has the name or the label without that is shown apart, and is never deleted.
+
+// toolbox is whether a pod or a ConfigMap is a user's toolbox, by everything the page gives one:
+// the add-on's label, its own name as its instance, the cluster it is for, <cluster>-toolbox-<user>
+// as its name, and its user.
+func toolbox(object any) bool {
+	n, c := name(object), label(object, toolboxClusterLabel)
+	_, user := doc.At(object, "metadata", "annotations", toolboxUser).(string)
+	return label(object, nameLabel) == addonName && n != "" && label(object, instanceLabel) == n &&
+		c != "" && strings.HasPrefix(n, c+"-toolbox-") && user
+}
+
+// settingsOf is whether a ConfigMap named <cluster>-vks-terminal is the add-on's settings for that
+// cluster, by what the add-on's template writes: the add-on's version and the toolbox image's
+// repository. VKS makes it without an owner, and without the template's labels: if it has those,
+// they name the add-on and the cluster, and none says that it is a toolbox.
+func settingsOf(object any, cluster string) bool {
+	data, _ := doc.At(object, "data").(map[string]any)
+	version, _ := data["addonVersion"].(string)
+	if _, repository := data["imageRepository"].(string); !repository || !versionText.MatchString(version) {
+		return false
+	}
+	if l := label(object, nameLabel); l != "" && l != addonName {
+		return false
+	}
+	if l := label(object, toolboxClusterLabel); l != "" && l != cluster {
+		return false
+	}
+	return label(object, instanceLabel) == ""
+}
+
+// versionText is an add-on's version as a settings ConfigMap has it.
+var versionText = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+[0-9A-Za-z.+-]*$`)
+
+// configOf is whether an AddonConfig named <cluster>-vks-terminal is the add-on's for that cluster,
+// by what VKS writes on one: the add-on's label, a definition of the add-on's, or the cluster's
+// ClusterAddon as its owner; and no other cluster's name. One that only has the name is somebody's
+// file that VKS never took up, or another add-on's whose name ends the same.
+func configOf(object any, cluster string) bool {
+	if c := doc.Text(doc.At(object, "spec", "clusterName")); c != "" && c != cluster {
+		return false
+	}
+	if c := label(object, clusterLabel); c != "" && c != cluster {
+		return false
+	}
+	if l := label(object, addonLabel); l != "" {
+		return l == addonName
+	}
+	if strings.HasPrefix(doc.Text(doc.At(object, "spec", "addonConfigDefinitionRef", "name")), addonName+".") {
+		return true
+	}
+	for _, owner := range doc.List(doc.At(object, "metadata", "ownerReferences")) {
+		if doc.Text(doc.At(owner, "kind")) == "ClusterAddon" && doc.Text(doc.At(owner, "name")) == cluster+"-"+addonName {
+			return true
+		}
+	}
+	return false
+}
+
+// clusterAddon is whether a ClusterAddon is the add-on's: it names the add-on, in the namespace VKS
+// keeps add-ons in; or, if it names none, VKS's label for it does.
+func clusterAddon(object any) bool {
+	if named := doc.Text(doc.At(object, "spec", "addonRef", "name")); named != "" {
+		in := doc.Text(doc.At(object, "spec", "addonRef", "namespace"))
+		return named == addonName && (in == "" || in == public)
+	}
+	return label(object, addonLabel) == addonName
 }
 
 // condition is what an object's condition of that type says: whether it is True, and otherwise
@@ -235,7 +379,7 @@ func condition(object any, kind string) (is bool, why string) {
 
 // said is a thing of that kind for an object, with what its condition of that type says.
 func said(kind, path string, object any, conditionType string) thing {
-	t := thing{kind: kind, namespace: namespace(object), name: name(object), going: going(object)}
+	t := thing{kind: kind, namespace: namespace(object), name: name(object), uid: uid(object), going: going(object)}
 	t.path = path + "/namespaces/" + t.namespace + "/" + strings.ToLower(kind) + "s/" + t.name
 	if kind == "AddonRepository" {
 		t.path = path + "/namespaces/" + t.namespace + "/addonrepositories/" + t.name
@@ -359,6 +503,8 @@ func (a *addon) read(ctx context.Context) *inventory {
 				going: going(ns) || doc.Text(doc.At(ns, "status", "phase")) == "Terminating"})
 		}
 	}
+	inv.shared = slices.Clone(a.shared)
+	inv.unsure = slices.Clone(a.apart)
 	var addonInstalls []any // every AddonInstall of the add-on
 	for _, object := range a.found.repos {
 		switch t := said("AddonRepository", addons, object, ""); {
@@ -389,21 +535,44 @@ func (a *addon) read(ctx context.Context) *inventory {
 		}
 	}
 
-	a.readClusters(ctx, inv, addonInstalls)
-
-	// Users' toolboxes.
+	// What has the add-on's label. Each is sorted once: a user's toolbox, by everything the page
+	// gives one; a cluster's settings ConfigMap, which the add-on's template labels too, and which
+	// is read with its cluster; or neither, which is shown apart.
+	core := func(kind string, object any) thing {
+		return thing{kind: kind, namespace: namespace(object), name: name(object), uid: uid(object), going: going(object),
+			path: "/api/v1/namespaces/" + namespace(object) + "/" + strings.ToLower(kind) + "s/" + name(object)}
+	}
 	pods, why := a.items(ctx, "/api/v1/pods"+toolboxQuery, namesOnly)
+	if why == "" {
+		why = placed(pods)
+	}
 	unread("users' toolbox pods", why)
 	for _, pod := range pods {
-		inv.pods = append(inv.pods, thing{kind: "Pod", namespace: namespace(pod), name: name(pod), going: going(pod),
-			path: "/api/v1/namespaces/" + namespace(pod) + "/pods/" + name(pod)})
+		if t := core("Pod", pod); why != "" {
+			break
+		} else if toolbox(pod) {
+			inv.pods = append(inv.pods, t)
+		} else {
+			inv.unsure = append(inv.unsure, t.where()+": has the add-on's label, but not what the page gives a toolbox")
+		}
 	}
 	maps, why := a.items(ctx, "/api/v1/configmaps"+toolboxQuery, namesOnly)
-	unread("users' toolbox ConfigMaps", why)
-	for _, m := range maps {
-		inv.configMaps = append(inv.configMaps, thing{kind: "ConfigMap", namespace: namespace(m), name: name(m), going: going(m),
-			path: "/api/v1/namespaces/" + namespace(m) + "/configmaps/" + name(m)})
+	if why == "" {
+		why = placed(maps)
 	}
+	unread("users' toolbox ConfigMaps", why)
+	var labelled []any // those that are no toolbox
+	for _, m := range maps {
+		if why != "" {
+			break
+		} else if toolbox(m) {
+			inv.configMaps = append(inv.configMaps, core("ConfigMap", m))
+		} else {
+			labelled = append(labelled, m)
+		}
+	}
+
+	a.readClusters(ctx, inv, addonInstalls, labelled)
 
 	// VKS's own, from the add-on's catalog, and vCenter's own, for the service.
 	count := func(into *[]string, what, path, accept string, is func(object any) bool) {
@@ -463,8 +632,10 @@ func (a *addon) read(ctx context.Context) *inventory {
 	return inv
 }
 
-// readClusters reads the clusters, and what each has of the add-on, into inv.
-func (a *addon) readClusters(ctx context.Context, inv *inventory, addonInstalls []any) {
+// readClusters reads the clusters, and what each has of the add-on, into inv. labelled is the
+// ConfigMaps that have the add-on's label and are no toolbox: a cluster's settings, if they are
+// named and filled as those are.
+func (a *addon) readClusters(ctx context.Context, inv *inventory, addonInstalls []any, labelled []any) {
 	byName := map[string]*cluster{}
 	var order []string
 	of := func(ns, clusterName string) *cluster {
@@ -485,13 +656,18 @@ func (a *addon) readClusters(ctx context.Context, inv *inventory, addonInstalls 
 	unread("the VKS clusters", why)
 	if path != "" {
 		clusters, why := a.items(ctx, path+"/clusters", "")
+		if why == "" {
+			if why = placed(clusters); why != "" {
+				clusters = nil
+			}
+		}
 		unread("the VKS clusters", why)
 		for _, object := range clusters {
 			c := of(namespace(object), name(object))
 			c.listed, c.label = true, label(object, addonName)
 			switch phase := doc.Text(doc.At(object, "status", "phase")); {
 			case going(object):
-				c.unready = "being deleted"
+				c.unready, c.deleting = "being deleted", true
 			case phase != "" && phase != "Provisioned":
 				c.unready = "not provisioned yet (" + phase + ")"
 			}
@@ -505,9 +681,14 @@ func (a *addon) readClusters(ctx context.Context, inv *inventory, addonInstalls 
 		}
 	}
 	clusterAddons, why := a.items(ctx, addons+"/clusteraddons", "")
+	if why == "" {
+		if why = placed(clusterAddons); why != "" {
+			clusterAddons = nil
+		}
+	}
 	unread("the ClusterAddons", why)
 	for _, object := range clusterAddons {
-		if doc.Text(doc.At(object, "spec", "addonRef", "name")) != addonName && label(object, addonLabel) != addonName {
+		if !clusterAddon(object) {
 			continue
 		}
 		owner := doc.Text(doc.At(object, "spec", "clusterName"))
@@ -521,22 +702,42 @@ func (a *addon) readClusters(ctx context.Context, inv *inventory, addonInstalls 
 		c.addon, c.release = &t, doc.Text(doc.At(object, "status", "releaseRef", "name"))
 	}
 	configs, why := a.items(ctx, addons+"/addonconfigs", "")
+	if why == "" {
+		if why = placed(configs); why != "" {
+			configs = nil
+		}
+	}
 	unread("the AddonConfigs", why)
 	for _, object := range configs {
 		owner := strings.TrimSuffix(name(object), "-"+addonName)
 		if owner == name(object) {
 			continue // not named for the add-on
 		}
-		if label(object, addonLabel) != addonName && byName[namespace(object)+"/"+owner] == nil {
-			continue // named like one, for no cluster there is
+		t := said("AddonConfig", addons, object, "")
+		if !configOf(object, owner) {
+			// Named like one. For a cluster there is, or with the add-on's label, it is worth a
+			// line; any other is another add-on's, whose name ends the same.
+			if label(object, addonLabel) == addonName || byName[namespace(object)+"/"+owner] != nil {
+				inv.unsure = append(inv.unsure, t.where()+": named as cluster "+owner+"'s settings for the add-on, without what VKS writes on one of the add-on's")
+			}
+			continue
 		}
 		c := of(namespace(object), owner)
-		t := said("AddonConfig", addons, object, "")
 		_, annotated := doc.At(object, "metadata", "annotations", deletedWith).(string)
 		c.config, c.kept = &t, !annotated
 	}
-	// The settings ConfigMap has no label to find it by: it is asked for by its name, for each
-	// cluster.
+	// A ConfigMap with the add-on's label that is no toolbox is a cluster's settings if it is named
+	// for the cluster its label names: it is read below, with that cluster. Any other is nobody's
+	// here.
+	for _, m := range labelled {
+		if owner := label(m, toolboxClusterLabel); owner != "" && name(m) == owner+"-"+addonName && label(m, instanceLabel) == "" {
+			of(namespace(m), owner)
+			continue
+		}
+		inv.unsure = append(inv.unsure, "ConfigMap "+namespace(m)+"/"+name(m)+": has the add-on's label, but is neither a toolbox nor a cluster's settings")
+	}
+	// VKS writes the settings ConfigMap without a label to find it by: it is asked for by its name,
+	// for each cluster, and is the add-on's only if it holds what the add-on's template writes.
 	for _, key := range order {
 		c := byName[key]
 		at := "/api/v1/namespaces/" + c.namespace + "/configmaps/" + c.name + "-" + addonName
@@ -545,10 +746,18 @@ func (a *addon) readClusters(ctx context.Context, inv *inventory, addonInstalls 
 		case why != "":
 			c.settingsWhy = why
 		case !missing:
-			value, _ := doc.Parse(body)
-			c.settings = &thing{kind: "ConfigMap", namespace: c.namespace, name: c.name + "-" + addonName, path: at, going: going(value), ready: true}
-			if v := doc.Text(doc.At(value, "data", "addonVersion")); v != "" {
-				c.settings.state = "add-on " + v
+			value, ok := doc.Parse(body)
+			switch {
+			case !ok || name(value) != c.name+"-"+addonName:
+				c.settingsWhy = "an answer that is not the ConfigMap"
+			case !settingsOf(value, c.name):
+				c.foreign = true
+				inv.unsure = append(inv.unsure, "ConfigMap "+c.namespace+"/"+c.name+"-"+addonName+": named as cluster "+c.name+
+					"'s settings, without the add-on's version and image repository in it")
+			default:
+				c.settingsVersion = doc.Text(doc.At(value, "data", "addonVersion"))
+				c.settings = &thing{kind: "ConfigMap", namespace: c.namespace, name: c.name + "-" + addonName, uid: uid(value), path: at,
+					going: going(value), ready: true, state: "add-on " + c.settingsVersion}
 			}
 		}
 	}
@@ -683,6 +892,7 @@ func (a *addon) show(to report, s supervisor, inv *inventory) {
 	if inv.images > 0 {
 		to.Note("The Supervisor's own objects for the images toolboxes pulled (only it deletes them): %s", plural(inv.images, "image"))
 	}
+	showApart(to, inv)
 	for _, line := range inv.unread {
 		to.Note("Could not be read, so not checked: %s", line)
 	}
@@ -690,6 +900,17 @@ func (a *addon) show(to report, s supervisor, inv *inventory) {
 		to.Note("Could not be read (not VKS Terminal's own): %s", line)
 	}
 	to.Note("Not read: what the add-on makes inside each cluster (the role bindings for its groups, and its package's records)")
+}
+
+// showApart says what is like something of VKS Terminal's and is not shown to be: neither counted
+// as the add-on's, nor deleted by --remove.
+func showApart(to report, inv *inventory) {
+	for _, line := range inv.shared {
+		to.Note("A catalog that offers the add-on beside other packages, so not VKS Terminal's to delete: %s", line)
+	}
+	for _, line := range inv.unsure {
+		to.Note("Not shown to be VKS Terminal's, so not counted, and left by --remove: %s", line)
+	}
 }
 
 // String is a cluster's line: its label, and what it has of the add-on.
@@ -714,6 +935,8 @@ func (c *cluster) String() string {
 		parts = append(parts, "settings ConfigMap")
 	case c.settingsWhy != "":
 		parts = append(parts, "settings ConfigMap not read")
+	case c.foreign:
+		parts = append(parts, "no settings ConfigMap (one of that name is not the add-on's)")
 	default:
 		parts = append(parts, "no settings ConfigMap")
 	}
@@ -830,14 +1053,20 @@ func (a *addon) differences(s supervisor, inv *inventory, svc, ver string) (diff
 		}
 	}
 	for _, c := range inv.clusters {
-		if !c.selected || c.unready != "" {
+		if !c.selected || c.deleting {
+			continue // VKS takes the add-on off a cluster that is being deleted
+		}
+		at := "cluster " + c.namespace + "/" + c.name
+		if c.unready != "" && c.addon == nil {
+			// VKS gives a cluster the add-on once it is provisioned: until then the install is not
+			// all there, and that is said, not passed over.
+			differ("%s: %s, so it has no add-on yet", at, c.unready)
 			continue
 		}
 		want := release
 		if want == "" {
 			want = c.pinned
 		}
-		at := "cluster " + c.namespace + "/" + c.name
 		switch {
 		case c.addon == nil:
 			differ("%s: no ClusterAddon yet", at)
@@ -846,10 +1075,20 @@ func (a *addon) differences(s supervisor, inv *inventory, svc, ver string) (diff
 		case want != "" && c.release != want:
 			differ("%s: the add-on is Ready at release %s, not %s", at, oneline(strings.Fields(c.release)), want)
 		}
+		// The page offers a terminal for the cluster by its settings ConfigMap: one that is going,
+		// or of another version than the add-on the cluster has, is not what an install leaves.
 		switch {
 		case c.settingsWhy != "":
+		case c.foreign:
+			differ("%s: a ConfigMap %s-%s is there that is not the add-on's, in the place of the settings the page reads", at, c.name, addonName)
 		case c.settings == nil:
 			differ("%s: no settings ConfigMap %s-%s, which the page reads", at, c.name, addonName)
+		case c.settings.going:
+			differ("%s: the settings ConfigMap %s-%s is being deleted", at, c.name, addonName)
+		case ver != "" && c.settingsVersion != ver:
+			differ("%s: the settings ConfigMap is of add-on %s, not %s", at, c.settingsVersion, ver)
+		case ver == "" && c.release != "" && !strings.HasSuffix(c.release, "."+c.settingsVersion):
+			differ("%s: the settings ConfigMap is of add-on %s, not of the release the cluster has, %s", at, c.settingsVersion, c.release)
 		}
 	}
 	return differs
@@ -884,7 +1123,7 @@ func (a *addon) checkInstall(ctx context.Context, s supervisor, svc, ver string)
 		if !said {
 			n := 0
 			for _, c := range inv.clusters {
-				if c.selected && c.unready == "" {
+				if c.selected && !c.deleting {
 					n++
 				}
 			}

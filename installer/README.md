@@ -21,9 +21,18 @@ refuses is one line: what the run could not do, the HTTP status, and the message
 run that stops after its first change says what it leaves, and to run it again.
 
 An install waits where vCenter needs time: up to 15 minutes for the Supervisor to configure the
-service; while vCenter still checks a new version's signature; for up to 10 minutes while it still
-deletes the vSphere Namespace the service had before, as it does straight after a `--remove`; and
-for a minute if it reports a service just installed in ERROR, which can pass.
+service; while vCenter still checks a new version's signature; for up to 5 minutes while vCenter's
+service account for the service is not ready; for up to 10 minutes while it still deletes the
+vSphere Namespace the service had before, as it does straight after a `--remove`; and for a minute
+if it reports a service just installed in ERROR, which can pass. Each limit is time, not tries: a
+slow answer counts against it. While it waits for the service, a vCenter that refuses to say how
+the service is ends the wait at once, and one that does not answer, after a minute.
+
+What cannot be read is not taken for nothing. A list that vCenter, the Supervisor or VCF Automation
+answers in another form than a list ends an install or a remove before it changes anything, and
+`--status` says what it could not read. A remove deletes only what it read, asked about and can
+show is VKS Terminal's, each object by its ID:
+[the add-on's README](../addon/README.md#status-and-remove) has the rules.
 
 The [README](../README.md#quickstart) says how to run them, and
 [security](../docs/security.md) what they trust and what they ask.
@@ -73,7 +82,8 @@ arrived: there, run the Linux build in WSL.
 ## Test it
 
 `make check` runs the unit tests of each package. They need no vCenter and no VCF Automation: the
-packages' servers are made in the tests.
+packages' servers are made in the tests, and the tests of what a remove may delete, of what counts
+as the add-on's, and of the plugin's checks (`review_test.go`) write each reply themselves.
 
 `make test-build` runs this machine's build as far as it goes without a vCenter: its version and
 the licences in it. CI does the same with the build of each system, on that system, and asks each

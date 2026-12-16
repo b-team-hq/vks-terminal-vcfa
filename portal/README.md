@@ -46,7 +46,8 @@ for [one you built](#build-the-plugin). The installer's source is in
    - `--ca my-ca.pem` to give the CA that VCF Automation's certificate is signed by. Without it,
      the installer shows the root CA that VCF Automation sends, with its SHA-256 fingerprint, and
      asks: check the fingerprint against the CA your browser shows for VCF Automation. The
-     installer trusts the CA, and toolbox pods install it.
+     installer trusts the CA, and toolbox pods install it: only the certificates in the file go
+     into the plugin, and a file with a private key in it is refused.
    - `--yes` to answer yes to the other questions. A run outside a terminal needs `--ca` and
      `--yes`.
    - `--pod-vcfa URL` if toolbox pods reach VCF Automation at another address than browsers do.
@@ -55,7 +56,16 @@ for [one you built](#build-the-plugin). The installer's source is in
 2. Reload the tenant portal. **VKS Terminal** is at the top of Build & Deploy > Services.
 
 The installer adds these settings to the plugin (`assets/config.json`), uploads it through VCF
-Automation's provider API (`/cloudapi/extensions/ui`), and replaces an installed VKS Terminal.
+Automation's provider API (`/cloudapi/extensions/ui`), and replaces an installed VKS Terminal. It
+knows the plugin by its own name and vendor, never by a file's: a zip that names another plugin is
+refused, and `plugin --remove` takes no `--files`. It does not put an older version in the place of
+a newer one: remove the newer one first with `plugin --remove`.
+
+An install ends by checking what VCF Automation has: one VKS Terminal, ready, and published to the
+organizations asked for, and to no other. For `--all-orgs` it reads VCF Automation's own list of
+organizations and checks each. If VCF Automation does not say where the plugin is published, the
+run says that it could not check, and fails with the plugin installed: `plugin --status` shows
+what there is.
 `plugin --help` lists every option. An installer of a release installs that release's zip, or the
 one in the folder you give it; one you built (`make -C installer build`) is of the version in
 [`../VERSION`](../VERSION), and downloads that release's.

@@ -249,12 +249,15 @@ func escape(text string) string {
 // poll runs check until it succeeds, tries times at most, pause apart. It ends with check's
 // error, if it has one.
 func (t *tool) poll(ctx context.Context, tries int, pause time.Duration, check func() (bool, error)) (bool, error) {
+	// The limit is the time the tries add up to, whichever comes first: a check that takes long
+	// itself, as a call to a server that is slow to answer does, counts against it.
+	end := time.Now().Add(time.Duration(tries) * pause)
 	for {
 		ok, err := check()
 		if ok || err != nil {
 			return ok, err
 		}
-		if tries--; tries <= 0 || ctx.Err() != nil {
+		if tries--; tries <= 0 || ctx.Err() != nil || !time.Now().Before(end) {
 			return false, nil
 		}
 		t.wait(pause)

@@ -78,6 +78,9 @@ func (a *addon) everyCluster(ctx context.Context, s supervisor) error {
 		return fmt.Errorf("Supervisor %s has the per-vSphere-Namespace way (%s), and a Supervisor has one way only. "+
 			"Nothing changed: keep it, or remove it first with --remove.", s.name, a.summary())
 	}
+	if a.service == nil && len(a.shared) > 0 {
+		return a.besideShared(s)
+	}
 	svc, ver := servicePackage(a.file)
 	if !serviceName.MatchString(svc) || !release.Semver.MatchString(ver) {
 		return fmt.Errorf("%s is not VKS Terminal's Supervisor Service", a.fileName)
@@ -148,9 +151,20 @@ func (a *addon) everyCluster(ctx context.Context, s supervisor) error {
 	}
 	a.con.Info("Waiting for the Supervisor to configure the service")
 	var state, at, notes string
-	inError := 0
+	inError, unread := 0, 0
 	configured, err := a.poll(ctx, 90, 10*time.Second, func() (bool, error) {
-		state, at, notes = a.configured(ctx, on+"/"+svc)
+		var why string
+		var lasting bool
+		state, at, notes, why, lasting = a.configured(ctx, on+"/"+svc)
+		// What vCenter refuses this user, it refuses the next time too; what fails otherwise can pass.
+		if why != "" {
+			if unread++; lasting || unread >= unreadTries {
+				return false, fmt.Errorf("the service was sent to the Supervisor, and vCenter does not say how it is there: %s. "+
+					"Once vCenter answers, addon --status shows it, and running this again finishes it", why)
+			}
+			return false, nil
+		}
+		unread = 0
 		if state != "ERROR" {
 			inError = 0
 			// CONFIGURED at the version it had is vCenter's report from before an upgrade: it goes
@@ -311,7 +325,10 @@ func (a *addon) catalog(ctx context.Context, svc, ver, pending string) error {
 // deactivated.
 func (a *addon) active(ctx context.Context, path, what, pending string) error {
 	a.refusing("reading " + what + " from vCenter")
-	body, _ := a.vcapi(ctx, http.MethodGet, path, nil, false)
+	body, rc := a.vcapi(ctx, http.MethodGet, path, nil, false)
+	if rc != 0 {
+		return errSaid
+	}
 	value, _ := doc.Parse(body)
 	if doc.Text(doc.At(value, "state")) != "DEACTIVATED" {
 		return nil
@@ -328,12 +345,30 @@ func (a *addon) active(ctx context.Context, path, what, pending string) error {
 // configured is the state of the service on the Supervisor, the version it has there, and what
 // vCenter notes about it. vCenter does not find a service that it has just been told to install,
 // for a moment: that is the service not configured yet, and nothing to say.
-func (a *addon) configured(ctx context.Context, path string) (state, version, notes string) {
-	a.refusing("reading the service on the Supervisor from vCenter")
-	body, _ := a.vcapi(ctx, http.MethodGet, path, nil, true)
-	value, _ := doc.Parse(body)
-	return doc.Text(doc.At(value, "config_status")), doc.Text(doc.At(value, "current_version")), serviceMessages(value)
+//
+// why is why vCenter's answer says nothing of that, if it does not: lasting is whether asking again
+// cannot help, as when vCenter refuses this user the answer.
+func (a *addon) configured(ctx context.Context, path string) (state, version, notes, why string, lasting bool) {
+	_, got := a.ask(ctx, a.vc, map[string]string{"vmware-api-session-id": a.session}, http.MethodGet, "https://"+a.o.vcenter+management+path, nil, "")
+	switch {
+	case got.Code == http.StatusNotFound:
+		return "", "", "", "", false
+	case got.Code == 0:
+		return "", "", "", string(got.Body), false
+	case !got.ok():
+		lasting = got.Code == http.StatusUnauthorized || got.Code == http.StatusForbidden
+		return "", "", "", strings.TrimSpace(fmt.Sprintf("HTTP %03d %s", got.Code, refusal(got.Body))), lasting
+	}
+	value, parsed := doc.Parse(got.Body)
+	if _, isObject := value.(map[string]any); !parsed || !isObject {
+		return "", "", "", "an answer in a form this installer cannot read", true
+	}
+	return doc.Text(doc.At(value, "config_status")), doc.Text(doc.At(value, "current_version")), serviceMessages(value), "", false
 }
+
+// unreadTries is how many times in a row the state of the service may fail to be read while a run
+// waits for it, 10 s apart, before the run gives up: a vCenter that is busy answers again.
+const unreadTries = 6
 
 // serviceMessages is what vCenter says about a service on a Supervisor, in one line: the text of
 // each of its messages ({"severity": ..., "details": {"default_message": ...}}), or the messages as
@@ -513,6 +548,9 @@ func (a *addon) perNamespace(ctx context.Context, s supervisor) error {
 		}
 	}
 	register := len(a.regs) == 0 || len(a.aris) == 0
+	if register && len(a.shared) > 0 {
+		return a.besideShared(s)
+	}
 	var docs []document
 	if register {
 		// addonrepository.yaml: an AddonRepository and its AddonRepositoryInstall, one document each
@@ -610,6 +648,15 @@ func (a *addon) perNamespace(ctx context.Context, s supervisor) error {
 	return end()
 }
 
+// besideShared refuses to register the add-on on a Supervisor where a catalog of somebody's offers
+// it already, beside other packages: that catalog is not this installer's to change or to delete,
+// and a second registration of the same package beside it is not one --remove could tell from it.
+func (a *addon) besideShared(s supervisor) error {
+	return fmt.Errorf("Supervisor %s has a catalog that offers the add-on beside other packages (%s), which this installer neither changes "+
+		"nor registers the add-on a second time beside. Nothing changed: take the add-on's package out of that catalog, or delete the catalog, "+
+		"then run this again; or turn the add-on on from that catalog by hand.", s.name, strings.Join(a.shared, ", "))
+}
+
 // listed is whether VKS lists release (or, without one, any release of the add-on).
 func (a *addon) listed(ctx context.Context, release string) bool {
 	a.refusing("reading the add-on's releases on the Supervisor")
@@ -637,22 +684,30 @@ func (a *addon) elsewhere(ctx context.Context, s supervisor) (map[string][]strin
 	if rc != 0 {
 		return nil, errSaid
 	}
+	all, err := supervisorList(body)
+	if err != nil {
+		return nil, err
+	}
 	with := map[string][]string{}
-	list, _ := doc.Parse(body)
-	for _, item := range doc.List(doc.At(list, "items")) {
-		id := doc.Text(doc.At(item, "supervisor"))
-		if id == s.id {
+	for _, other := range all {
+		if other.id == s.id {
 			continue
 		}
-		a.refusing("reading the services on Supervisor " + doc.Text(doc.At(item, "info", "name")) + " from vCenter")
-		body, rc := a.vcapi(ctx, http.MethodGet, "/supervisors/"+id+"/supervisor-services", nil, false)
+		a.refusing("reading the services on Supervisor " + other.name + " from vCenter")
+		body, rc := a.vcapi(ctx, http.MethodGet, "/supervisors/"+other.id+"/supervisor-services", nil, false)
 		if rc != 0 {
 			return nil, errSaid
 		}
+		// What cannot be read is not a Supervisor without the service: vCenter's service would be
+		// deleted from under it.
 		services, _ := doc.Parse(body)
-		for _, service := range doc.List(doc.At(services, "supervisor_services")) {
+		onIt, isList := doc.At(services, "supervisor_services").([]any)
+		if !isList {
+			return nil, fmt.Errorf("vCenter's list of the services on Supervisor %s came in a form this installer cannot read: nothing changed", other.name)
+		}
+		for _, service := range onIt {
 			if svc := doc.Text(doc.At(service, "supervisor_service")); strings.HasPrefix(svc, addonName+".") {
-				with[svc] = append(with[svc], doc.Text(doc.At(item, "info", "name")))
+				with[svc] = append(with[svc], other.name)
 			}
 		}
 	}
@@ -663,8 +718,21 @@ func (a *addon) elsewhere(ctx context.Context, s supervisor) (map[string][]strin
 // VKS leaves behind (users' toolboxes, and a cluster's settings that are not VKS's to delete), the
 // service from vCenter if no other Supervisor has it, and then reads everything again: it fails if
 // anything of VKS Terminal's own is left.
+//
+// It decides by what it read, and deletes by what was agreed to. If something of VKS Terminal's
+// own could not be read, it stops before it asks: what is not read is not known to be absent. And
+// nothing is deleted that no question covered: a run that finds nothing to remove only checks, and
+// what it finds on its second look is said, for the next run to ask about.
 func (a *addon) remove(ctx context.Context, s supervisor) error {
 	inv := a.read(ctx)
+	if unknown := inv.unknown(); len(unknown) > 0 {
+		a.con.Info("Could not read everything of %s on Supervisor %s that a remove decides by:", product, s.name)
+		for _, line := range unknown {
+			a.con.Note("%s", line)
+		}
+		return errors.New("nothing changed: what could not be read (above) may be users' toolboxes, or the add-on on a cluster. " +
+			"Run --remove again once it can be read; --status shows what can be read now")
+	}
 	others, err := a.elsewhere(ctx, s)
 	if err != nil {
 		return err
@@ -688,16 +756,19 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 		}
 	}
 	ask := func(question string) (bool, error) { return a.con.Ask(question) }
+	on := fmt.Sprintf("Supervisor %s on %s", s.name, a.o.vcenter)
 	// What a run does once neither way is left, after its first step, for a question.
 	then := func(first string) string {
-		parts := []string{first}
-		if users != "" {
-			parts = append(parts, "delete every user's toolbox ("+users+")")
-		}
+		parts := []string{first, "delete every user's toolbox"}
 		if len(orphans) > 0 {
 			parts = append(parts, "delete the service from vCenter")
 		}
 		return steps(parts)
+	}
+	// What that costs, said with every question that leaves neither way, whatever is there now.
+	lost := losses(users)
+	if len(a.shared) > 0 {
+		lost += " What stays: " + strings.Join(a.shared, ", ") + ", a catalog that offers other packages too, so not VKS Terminal's to delete."
 	}
 
 	svc, hadService := "", a.service != nil
@@ -713,19 +784,20 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 		if len(orphans) > 0 {
 			fromVCenter = ", then delete it from vCenter"
 		}
-		if removeService, err = ask(fmt.Sprintf("Remove %s %s from Supervisor %s, the every-cluster way: uninstall the service%s? The add-on comes off every cluster that no vSphere Namespace's AddonInstall selects.",
-			product, a.service.version, s.name, fromVCenter)); err != nil {
+		if removeService, err = ask(fmt.Sprintf("Remove %s %s from %s, the every-cluster way: uninstall the service%s? The add-on comes off every cluster "+
+			"that no vSphere Namespace's AddonInstall selects, with its settings for that cluster, custom group bindings included; a reinstall does not restore them.",
+			product, a.service.version, on, fromVCenter)); err != nil {
 			return err
 		}
 		if !removeService {
 			a.con.Note("keeping the service")
 		}
 		a.con.Say(fmt.Sprintf("Supervisor %s has the per-vSphere-Namespace way: %s.", s.name, a.summary()))
-		last := ""
-		if removeService && users != "" {
-			last = " With neither way left, this run then deletes every user's toolbox (" + users + ")."
+		last := " The service stays, and users' toolboxes with it."
+		if removeService {
+			last = " With neither way left, this run then deletes every user's toolbox. " + lost
 		}
-		if removeRegistration, err = ask("Delete these? Each AddonInstall takes the add-on off its vSphere Namespace's clusters." + last); err != nil {
+		if removeRegistration, err = ask("Delete these from " + on + "? Each AddonInstall takes the add-on off its vSphere Namespace's clusters, with its settings for each." + last); err != nil {
 			return err
 		}
 		if !removeService && !removeRegistration {
@@ -733,8 +805,8 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 		}
 	case a.service != nil:
 		svc = a.service.name
-		if removeService, err = ask(fmt.Sprintf("Remove %s %s from Supervisor %s: %s?", product, a.service.version, s.name,
-			then(fmt.Sprintf("uninstall the service, which takes the add-on off every cluster (%s)", nowHave(with))))); err != nil {
+		if removeService, err = ask(fmt.Sprintf("Remove %s %s from %s: %s? %s", product, a.service.version, on,
+			then(fmt.Sprintf("uninstall the service, which takes the add-on off every cluster (%s)", nowHave(with))), lost)); err != nil {
 			return err
 		}
 		if !removeService {
@@ -742,8 +814,8 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 		}
 	case a.perNamespaceWay():
 		a.con.Say(fmt.Sprintf("Supervisor %s has the per-vSphere-Namespace way: %s.", s.name, a.summary()))
-		if removeRegistration, err = ask(fmt.Sprintf("Remove %s from Supervisor %s: %s?", product, s.name,
-			then(fmt.Sprintf("delete these, which takes the add-on off those vSphere Namespaces' clusters (%s)", nowHave(with))))); err != nil {
+		if removeRegistration, err = ask(fmt.Sprintf("Remove %s from %s: %s? %s", product, on,
+			then(fmt.Sprintf("delete these, which takes the add-on off those vSphere Namespaces' clusters (%s)", nowHave(with))), lost)); err != nil {
 			return err
 		}
 		if !removeRegistration {
@@ -756,33 +828,37 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 			leftovers = append(leftovers, "what is left of it for "+plural(with, "cluster"))
 		}
 		if users != "" {
-			leftovers = append(leftovers, "every user's toolbox ("+users+")")
+			leftovers = append(leftovers, "every user's toolbox")
 		}
 		if len(orphans) > 0 {
 			leftovers = append(leftovers, "the service "+strings.Join(orphans, ", ")+" in vCenter")
 		}
 		if len(leftovers) > 0 {
 			a.con.Info("Supervisor %s has neither way, and something of the add-on is left", s.name)
-			if yes, err := ask(fmt.Sprintf("Delete what is left of %s on Supervisor %s: %s?", product, s.name, strings.Join(leftovers, ", "))); err != nil {
+			if yes, err := ask(fmt.Sprintf("Delete what is left of %s on %s: %s? %s", product, on, strings.Join(leftovers, ", "), lost)); err != nil {
 				return err
 			} else if !yes {
 				return errChangedNothing
 			}
 			deleting = true
+		} else {
+			a.con.Info("Supervisor %s has neither way, and nothing of the add-on to delete: checking only", s.name)
 		}
 	}
 	// What a run that stops from here on leaves, from its first change.
 	if removeService || removeRegistration || deleting {
 		a.unfinished.set(fmt.Sprintf("%s is not all removed from Supervisor %s yet", product, s.name))
 	}
+	// Whether a question was answered that leaves neither way: only then does this run delete
+	// users' toolboxes and what VKS leaves of a cluster's settings.
+	agreed := (removeService || removeRegistration || deleting) && (!hadService || removeService) && (!a.perNamespaceWay() || removeRegistration)
 
 	// With neither way left, users' toolboxes go: their pods first, so that the tokens in them do
 	// not outlast a run that stops halfway. What fails here, or is made meanwhile, is deleted below.
-	session := map[string]string{"Authorization": "Bearer " + a.token}
-	if (!hadService || removeService) && (!a.perNamespaceWay() || removeRegistration) && len(inv.pods) > 0 {
+	if agreed && len(inv.pods) > 0 {
 		a.con.Info("Deleting users' toolbox pods (%d), so that the tokens in them go first", len(inv.pods))
 		for _, pod := range inv.pods {
-			call(ctx, a.svc, http.MethodDelete, "https://"+a.sv+pod.path, session, nil)
+			a.deleteOne(ctx, pod)
 		}
 	}
 	if removeService {
@@ -836,43 +912,66 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 	// Neither way is left. VKS takes the add-on off the clusters by itself: until it has, what a
 	// cluster has says nothing about what will be left.
 	left := map[string]string{} // what could not be deleted, by its path, and why
-	if with > 0 {
-		a.con.Info("Waiting until VKS has taken the add-on off every cluster")
-	}
-	if _, err := a.poll(ctx, 60, 5*time.Second, func() (bool, error) {
-		clusterAddons, why := a.items(ctx, addons+"/clusteraddons", "")
-		return why != "" || !slices.ContainsFunc(clusterAddons, func(object any) bool {
-			return doc.Text(doc.At(object, "spec", "addonRef", "name")) == addonName || label(object, addonLabel) == addonName
-		}), nil
-	}); err != nil {
-		return err
-	}
-	if err := a.look(ctx, s); err != nil {
-		return err
-	}
-	inv = a.read(ctx)
-	// What VKS leaves: users' toolboxes, an AddonConfig that someone applied without the annotation
-	// that deletes it with the add-on, and any settings ConfigMap it forgot.
-	var doomed []thing
-	doomed = append(append(doomed, inv.pods...), inv.configMaps...)
-	for _, c := range inv.clusters {
-		if c.addon != nil {
-			continue // VKS has not finished with this cluster: said below
+	if agreed {
+		if with > 0 {
+			a.con.Info("Waiting until VKS has taken the add-on off every cluster")
 		}
-		if c.config != nil {
-			doomed = append(doomed, *c.config)
+		why := "" // why the ClusterAddons could not be read, the last time they were asked for
+		off, err := a.poll(ctx, 60, 5*time.Second, func() (bool, error) {
+			var clusterAddons []any
+			if clusterAddons, why = a.items(ctx, addons+"/clusteraddons", ""); why != "" {
+				return false, nil
+			}
+			return !slices.ContainsFunc(clusterAddons, clusterAddon), nil
+		})
+		if err != nil {
+			return err
 		}
-		if c.settings != nil {
-			doomed = append(doomed, *c.settings)
+		// A list that cannot be read is not a list without the add-on: nothing more is deleted on
+		// a state that is not known.
+		if why != "" {
+			return fmt.Errorf("the ClusterAddons could not be read (%s), so whether VKS has taken the add-on off every cluster is not known: "+
+				"nothing more was deleted", why)
 		}
+		if !off {
+			a.con.Note("VKS has not taken the add-on off every cluster after 5 minutes: what such a cluster has of it stays, and is said below")
+		}
+		if err := a.look(ctx, s); err != nil {
+			return err
+		}
+		inv = a.read(ctx)
+		if unknown := inv.unknown(); len(unknown) > 0 {
+			a.con.Info("Could not read what is left of %s on Supervisor %s:", product, s.name)
+			for _, line := range unknown {
+				a.con.Note("%s", line)
+			}
+			return errors.New("what is left could not be read (above), so nothing more was deleted")
+		}
+		// What VKS leaves: users' toolboxes, an AddonConfig that someone applied without the
+		// annotation that deletes it with the add-on, and any settings ConfigMap it forgot. A
+		// cluster that has its ClusterAddon still keeps both: VKS has not finished with it, and the
+		// page reads its settings.
+		var doomed []thing
+		doomed = append(append(doomed, inv.pods...), inv.configMaps...)
+		for _, c := range inv.clusters {
+			if c.addon != nil {
+				continue // said below
+			}
+			if c.config != nil {
+				doomed = append(doomed, *c.config)
+			}
+			if c.settings != nil {
+				doomed = append(doomed, *c.settings)
+			}
+		}
+		if len(inv.pods)+len(inv.configMaps) > 0 {
+			a.con.Info("Deleting what is left of users' toolboxes: %s", toolboxes(inv))
+		}
+		if n := len(doomed) - len(inv.pods) - len(inv.configMaps); n > 0 {
+			a.con.Info("Deleting what VKS left of the add-on's settings for clusters: %s", plural(n, "object"))
+		}
+		a.deleteThings(ctx, doomed, left)
 	}
-	if len(inv.pods)+len(inv.configMaps) > 0 {
-		a.con.Info("Deleting what is left of users' toolboxes: %s", toolboxes(inv))
-	}
-	if n := len(doomed) - len(inv.pods) - len(inv.configMaps); n > 0 {
-		a.con.Info("Deleting what VKS left of the add-on's settings for clusters: %s", plural(n, "object"))
-	}
-	a.deleteThings(ctx, doomed, left)
 
 	// The Supervisor deletes the service's vSphere Namespace, with the registration in it.
 	going := map[string]bool{}
@@ -917,19 +1016,33 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 	for _, t := range inv.strays {
 		add("%s: where neither way puts the add-on's registration, so --remove leaves it: delete it by hand", t.where())
 	}
+	// What this run found only now, and no question covered: said, and left for the next run.
+	later := ""
+	if !agreed {
+		later = ": found only on this run's second look, so not deleted: run --remove again, which asks"
+	}
 	for _, c := range inv.clusters {
 		if c.addon != nil {
 			add("%s: VKS has not taken the add-on off cluster %s", c.addon.where(), c.name)
 		}
-		if c.config != nil {
-			still(*c.config)
-		}
-		if c.settings != nil {
-			still(*c.settings)
+		for _, t := range []*thing{c.config, c.settings} {
+			switch {
+			case t == nil:
+			case later != "":
+				add("%s%s", t.where(), later)
+			case c.addon != nil && left[t.path] == "":
+				add("%s: kept while cluster %s has its ClusterAddon", t.where(), c.name)
+			default:
+				still(*t)
+			}
 		}
 	}
 	for _, t := range append(slices.Clone(inv.pods), inv.configMaps...) {
-		still(t)
+		if later != "" {
+			add("%s%s", t.where(), later)
+		} else {
+			still(t)
+		}
 	}
 	for _, line := range inv.unread {
 		add("%s (could not be read, so it could not be checked)", line)
@@ -965,6 +1078,7 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 	if inv.images > 0 {
 		a.con.Note("The Supervisor's own objects for the images toolboxes pulled, which only it deletes: %s", plural(inv.images, "image"))
 	}
+	showApart(a.con, inv)
 	for _, line := range inv.skipped {
 		a.con.Note("Could not be read (not VKS Terminal's own): %s", line)
 	}
@@ -984,6 +1098,17 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 	}
 	fmt.Fprintf(a.stdout, "Removed: nothing of %s is left %s%s\n", product, where, kept)
 	return nil
+}
+
+// losses is what a remove that leaves neither way costs, for its question: users is their toolboxes
+// now. It is said whatever is there now: a toolbox made before the remove ends goes too.
+func losses(users string) string {
+	now := "none now, and one made before this ends goes too"
+	if users != "" {
+		now = users
+	}
+	return "This stops every user's running toolbox work and permanently deletes the files in their toolboxes (" + now + "): back up anything needed first. " +
+		"It also removes the add-on's settings for each cluster, custom group bindings included; a reinstall does not restore them."
 }
 
 // steps is what a run will do, for a question: "this, that, then the last".
@@ -1048,8 +1173,15 @@ func (a *addon) deleteFromCatalog(ctx context.Context, svc, what string) (stays 
 		a.stderr = said
 	}
 	versions, _ := doc.Parse(body)
-	for _, item := range doc.List(versions) {
+	list, isList := versions.([]any)
+	if !isList {
+		return false, fmt.Errorf("vCenter's list of the versions of the service %s came in a form this installer cannot read: the service is not deleted", svc)
+	}
+	for _, item := range list {
 		v := doc.Text(doc.At(item, "version"))
+		if !release.Semver.MatchString(v) {
+			return false, fmt.Errorf("vCenter's list of the versions of the service %s has one that is no version: the service is not deleted", svc)
+		}
 		deactivate(in + "/versions/" + v)
 		a.refusing("vCenter refused to delete version " + v + " of the service " + svc)
 		a.vcapi(ctx, http.MethodDelete, in+"/versions/"+v, nil, true)
@@ -1062,18 +1194,18 @@ func (a *addon) deleteFromCatalog(ctx context.Context, svc, what string) (stays 
 }
 
 // removeRegistration deletes the per-vSphere-Namespace way: the AddonInstalls, then the
-// registration.
+// registration. Each is the object look read, and no other of its name: see gone.
 func (a *addon) removeRegistration(ctx context.Context) error {
 	a.con.Info("Deleting the add-on's registration from the Supervisor, each AddonInstall first")
 	for _, install := range a.installs {
 		namespace, name, _ := strings.Cut(install, "/")
-		if err := a.gone(ctx, addons+"/namespaces/"+namespace+"/addoninstalls/"+name); err != nil {
+		if err := a.gone(ctx, addonsPath("addoninstalls", namespace, name)); err != nil {
 			return err
 		}
 		a.con.Note("deleted AddonInstall %s", install)
 	}
 	for _, ari := range a.aris {
-		if err := a.gone(ctx, addons+"/namespaces/"+public+"/addonrepositoryinstalls/"+ari); err != nil {
+		if err := a.gone(ctx, addonsPath("addonrepositoryinstalls", public, ari)); err != nil {
 			return err
 		}
 		a.con.Note("deleted AddonRepositoryInstall %s", ari)
@@ -1083,7 +1215,7 @@ func (a *addon) removeRegistration(ctx context.Context) error {
 	for _, ari := range a.aris {
 		gone, err := a.poll(ctx, 60, 5*time.Second, func() (bool, error) {
 			a.refusing("reading AddonRepositoryInstall " + ari + " on the Supervisor")
-			has, err := exists(a.svapi(ctx, http.MethodGet, addons+"/namespaces/"+public+"/addonrepositoryinstalls/"+ari, nil, "", true))
+			has, err := exists(a.svapi(ctx, http.MethodGet, addonsPath("addonrepositoryinstalls", public, ari), nil, "", true))
 			return !has, err
 		})
 		if err != nil {
@@ -1095,7 +1227,7 @@ func (a *addon) removeRegistration(ctx context.Context) error {
 		}
 	}
 	for _, reg := range a.regs {
-		if err := a.gone(ctx, addons+"/namespaces/"+public+"/addonrepositories/"+reg); err != nil {
+		if err := a.gone(ctx, addonsPath("addonrepositories", public, reg)); err != nil {
 			return err
 		}
 		a.con.Note("deleted AddonRepository %s", reg)
@@ -1104,36 +1236,101 @@ func (a *addon) removeRegistration(ctx context.Context) error {
 	return nil
 }
 
-// gone deletes a Supervisor object, unless it is gone already.
+// deleteOptions is the body of a delete of the object with that UID, and of no other: if another
+// object has its name by now, the Supervisor refuses (HTTP 409), and deletes nothing.
+func deleteOptions(uid string) []byte {
+	return compact(map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]any{"uid": uid}})
+}
+
+// gone deletes an object of the add-on's registration that look read, unless it is gone already.
 func (a *addon) gone(ctx context.Context, path string) error {
-	a.refusing("the Supervisor refused to delete " + strings.TrimPrefix(path, addons+"/"))
-	if _, rc := a.svapi(ctx, http.MethodDelete, path, nil, "", true); rc == 1 {
+	what := strings.TrimPrefix(path, addons+"/")
+	id := a.uids[path]
+	if id == "" {
+		return fmt.Errorf("the Supervisor gave no UID for %s, so it cannot be told from another of its name: not deleted", what)
+	}
+	a.refusing("the Supervisor refused to delete " + what)
+	if _, rc := a.svapi(ctx, http.MethodDelete, path, deleteOptions(id), "", true); rc == 1 {
 		return errSaid
 	}
 	return nil
 }
 
+// What became of the delete of a thing.
+type deleted int
+
+const (
+	deletedGone     deleted = iota // it is not there
+	deletedGoing                   // the Supervisor took the delete
+	deletedOther                   // another object has its name now: the one read is gone, and that one stays
+	deletedNoAnswer                // the Supervisor did not answer
+	deletedRefused                 // the Supervisor refused, or the thing has no UID to delete it by
+)
+
+// deleteOne asks the Supervisor to delete t: the object that was read, by its UID, and never
+// another that has its name by now. why is why it is there still.
+func (a *addon) deleteOne(ctx context.Context, t thing) (state deleted, why string) {
+	if t.uid == "" {
+		return deletedRefused, "the Supervisor gave no UID for it, so it cannot be told from another of its name: not deleted"
+	}
+	got := call(ctx, a.svc, http.MethodDelete, "https://"+a.sv+t.path,
+		map[string]string{"Authorization": "Bearer " + a.token, "Content-Type": "application/json"}, append(deleteOptions(t.uid), '\n'))
+	switch {
+	case got.Code == http.StatusNotFound:
+		return deletedGone, ""
+	case got.Code == http.StatusConflict:
+		return deletedOther, another
+	case got.ok():
+		return deletedGoing, "still being deleted"
+	case got.Code == 0:
+		return deletedNoAnswer, string(got.Body)
+	}
+	return deletedRefused, strings.TrimSpace(fmt.Sprintf("HTTP %03d %s", got.Code, refusal(got.Body)))
+}
+
+// another is why a thing of that name is there after the one this run read is gone.
+const another = "another object has this name now, made after this run read what to delete, so it is not deleted"
+
 // deleteThings deletes things of the Supervisor's, and waits until they are gone: five minutes at
-// most, and not at all for what the Supervisor refuses. Only a 404 says that one is gone. Why one
-// is left goes into left, by its path.
+// most, and not at all for what the Supervisor refuses. Each is asked for once, by its UID; from
+// then on it is only read, until a 404 says that it is gone, or its name is another object's. Why
+// one is left goes into left, by its path.
 func (a *addon) deleteThings(ctx context.Context, things []thing, left map[string]string) {
-	session := map[string]string{"Authorization": "Bearer " + a.token}
+	asked := map[string]bool{} // by path: the Supervisor took the delete
 	for try := 1; len(things) > 0; try++ {
-		waiting := false
+		var waiting []thing
 		for _, t := range things {
-			got := call(ctx, a.svc, http.MethodDelete, "https://"+a.sv+t.path, session, nil)
-			switch {
-			case got.Code == http.StatusNotFound:
+			if !asked[t.path] {
+				switch state, why := a.deleteOne(ctx, t); state {
+				case deletedGone:
+					delete(left, t.path)
+				case deletedGoing:
+					asked[t.path], left[t.path] = true, why
+					waiting = append(waiting, t)
+				case deletedNoAnswer:
+					left[t.path] = why
+					waiting = append(waiting, t)
+				default:
+					left[t.path] = why
+				}
+				continue
+			}
+			body, missing, why := a.fromSupervisor(ctx, t.path, "")
+			switch value, _ := doc.Parse(body); {
+			case missing:
 				delete(left, t.path)
-			case got.ok():
-				left[t.path], waiting = "still being deleted", true
-			case got.Code == 0:
-				left[t.path], waiting = string(got.Body), true
+			case why != "":
+				left[t.path] = why
+				waiting = append(waiting, t)
+			case uid(value) != t.uid:
+				left[t.path] = another
 			default:
-				left[t.path] = strings.TrimSpace(fmt.Sprintf("HTTP %03d %s", got.Code, refusal(got.Body)))
+				left[t.path] = "still being deleted"
+				waiting = append(waiting, t)
 			}
 		}
-		if !waiting || try == 60 || ctx.Err() != nil {
+		things = waiting
+		if len(things) == 0 || try == 60 || ctx.Err() != nil {
 			return
 		}
 		a.wait(5 * time.Second)

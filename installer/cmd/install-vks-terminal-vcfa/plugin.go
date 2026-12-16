@@ -10,18 +10,22 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/b-team-hq/vks-terminal-vcfa/installer/internal/doc"
+	"github.com/b-team-hq/vks-terminal-vcfa/installer/internal/release"
 	"github.com/b-team-hq/vks-terminal-vcfa/installer/internal/trust"
 )
 
@@ -40,15 +44,15 @@ const pluginUsage = `usage: install-vks-terminal-vcfa plugin [options] [--org OR
   --org ORG             publish the plugin to this organization (repeatable; default: asked)
   --all-orgs            publish it to every organization (not with --org)
   --ca FILE             the PEM CA that signs VCF Automation's certificate; toolbox pods trust it
-                        too (default: the root CA VCF Automation sends, once you have checked its
-                        fingerprint)
+                        too, so the file holds certificates only, and no private key (default:
+                        the root CA VCF Automation sends, once you have checked its fingerprint)
   --pod-vcfa URL        VCF Automation's address for toolbox pods (default: the portal's)
   --registry REGISTRY   a private registry with a copy of this release (see docs/air-gap.md), such
                         as registry.example.com: toolbox pods pull ghcr.io/<owner>/<path> from
                         REGISTRY/<path> instead, by the same digest (default: ghcr.io)
   --resolve HOST:443:IP connect to IP for HOST, for a name this machine cannot resolve
   --files DIR           the plugin zip, vks-terminal-VERSION.zip, from DIR (default: this
-                        release's, checked against its SHA256SUMS)
+                        release's, checked against its SHA256SUMS; not with --remove)
   --remove              delete the plugin, for every organization (no --org or --all-orgs), and
                         check that VCF Automation has none left
   --status              show the plugin VCF Automation has, and the organizations it is published
@@ -62,6 +66,14 @@ can set VCFA_ACCESS_TOKEN instead.
 const (
 	vcfaAPI     = "application/json;version=9.1.0"
 	settingsZip = "assets/config.json" // this environment's settings, in the plugin
+
+	// What the plugin is to VCF Automation: the name and the vendor in its manifest
+	// (portal/public/manifest.json). --remove and --status look for these, and an install takes no
+	// zip that names another: a file says what to install, never what to delete.
+	pluginName   = "VKS Terminal"
+	pluginVendor = "vks-terminal"
+	// The provider's own organization, which a plugin for tenants is not published to.
+	providerOrg = "System"
 )
 
 var (
@@ -142,6 +154,9 @@ func parsePlugin(args []string) (*pluginOptions, error) {
 	if o.remove && (len(o.orgs) > 0 || o.allOrgs) {
 		return nil, errors.New("--remove removes the plugin for every organization, and takes no --org or --all-orgs. Nothing changed.")
 	}
+	if o.remove && o.files != "" {
+		return nil, errors.New("--remove removes VKS Terminal's plugin, which it finds by its name, and takes no --files. Nothing changed.")
+	}
 	if o.status && (o.remove || len(o.orgs) > 0 || o.allOrgs || o.files != "") {
 		return nil, errors.New("--status shows the plugin VCF Automation has, and takes no --remove, --org, --all-orgs or --files")
 	}
@@ -164,6 +179,8 @@ type plugin struct {
 	zipName  string
 	zip      []byte
 	manifest map[string]any
+
+	orgIDs map[string]string // the organizations to publish to, as VCF Automation has them: each one's ID by its name
 
 	unfinished left // what a run stopped now leaves undone
 }
@@ -249,19 +266,45 @@ func (p *plugin) check() error {
 		return errors.New("--pod-vcfa must look like https://host[:port]")
 	}
 	if o.ca != "" {
-		var err error
-		if o.cas, err = certificates(o.ca); err != nil {
-			return err
-		}
-		// The CA goes to toolbox pods as it is in the file, but for the line ends of a file written on
-		// Windows: the plugin is the same from every system.
+		// The file is read once. Toolbox pods get its certificates, written again from what was
+		// read as one, and nothing else that is in the file: every user of the portal can read the
+		// plugin. A file with a private key in it is refused, whatever else it has.
 		text, _ := os.ReadFile(o.ca)
-		o.caText = strings.TrimRight(strings.ReplaceAll(string(text), "\r\n", "\n"), "\n")
+		if hasPrivateKey(text) {
+			return fmt.Errorf("--ca %s has a private key in it: pass a file with the CA's certificate only. Nothing changed.", o.ca)
+		}
+		if o.cas = trust.Certificates(text); len(o.cas) == 0 {
+			return fmt.Errorf("--ca %s is not a PEM certificate file", o.ca)
+		}
+		o.caText = pemText(o.cas)
 	}
 	if o.registry != "" && !registryName.MatchString(o.registry) {
 		return errors.New("--registry must look like registry.example.com[:port][/path], in lower case")
 	}
 	return nil
+}
+
+// hasPrivateKey is whether PEM text has a private key in it, of any kind.
+func hasPrivateKey(text []byte) bool {
+	for {
+		var block *pem.Block
+		if block, text = pem.Decode(text); block == nil {
+			return false
+		}
+		if strings.Contains(block.Type, "PRIVATE KEY") {
+			return true
+		}
+	}
+}
+
+// pemText is certificates as toolbox pods get them: PEM, one after the other, and the same text
+// from every system.
+func pemText(cas []*x509.Certificate) string {
+	var text strings.Builder
+	for _, ca := range cas {
+		text.WriteString(trust.PEM(ca))
+	}
+	return strings.TrimRight(text.String(), "\n")
 }
 
 // --- The plugin: the zip in --files DIR, or this release's -------------------------------------------
@@ -293,10 +336,14 @@ func zipIn(dir string) (string, error) {
 	return "", fmt.Errorf("%s has more than one plugin zip (%s): leave the one to install", dir, strings.Join(zips, ", "))
 }
 
-// load reads the plugin and its manifest. --remove and --status need no plugin: without one, they
-// go by VKS Terminal's name.
+// load reads the plugin and its manifest. --remove and --status take no plugin: they go by VKS
+// Terminal's name. An install takes VKS Terminal's plugin only, at a version that reads as one:
+// what it replaces is found by VKS Terminal's name, whatever the zip says.
 func (p *plugin) load(ctx context.Context) error {
 	switch {
+	case p.o.remove || p.o.status:
+		p.manifest = map[string]any{"name": pluginName, "vendor": pluginVendor}
+		return nil
 	case p.o.files != "":
 		name, err := zipIn(p.o.files)
 		if err != nil {
@@ -306,9 +353,6 @@ func (p *plugin) load(ctx context.Context) error {
 		if p.zip, err = os.ReadFile(p.o.files + "/" + name); err != nil {
 			return fmt.Errorf("cannot read %s/%s", p.o.files, name)
 		}
-	case p.o.remove || p.o.status:
-		p.manifest = map[string]any{"name": "VKS Terminal", "vendor": "vks-terminal"}
-		return nil
 	default:
 		if version == "" {
 			return errors.New("which release? Use the installer of a GitHub release, or pass --files DIR")
@@ -329,6 +373,12 @@ func (p *plugin) load(ctx context.Context) error {
 		if !truthy(manifest[name]) {
 			return fmt.Errorf("%s has no plugin manifest", p.zipName)
 		}
+	}
+	if manifest["name"] != any(pluginName) || manifest["vendor"] != any(pluginVendor) {
+		return fmt.Errorf("%s is not %s's plugin: its manifest names another plugin. Nothing changed.", p.zipName, pluginName)
+	}
+	if v, _ := manifest["version"].(string); !release.Semver.MatchString(v) {
+		return fmt.Errorf("%s has a version in its manifest that is not one (such as 1.2.3). Nothing changed.", p.zipName)
 	}
 	p.manifest = manifest
 	return nil
@@ -486,38 +536,46 @@ func (i installed) state() string {
 	return state
 }
 
-// installedPlugins is the VKS Terminal plugins VCF Automation has, by the manifest's name and
+// installedPlugins is the VKS Terminal plugins VCF Automation has, by the plugin's name and
 // vendor: with the organizations each is published to, if withOrgs. What VCF Automation refuses
-// for the list ends it, and is said; what it refuses for a plugin's organizations is that
-// plugin's orgsWhy.
+// for the list ends it, and is said, and so does a list in a form this cannot read: that is not a
+// VCF Automation without the plugin. What it refuses for a plugin's organizations is that plugin's
+// orgsWhy.
 func (p *plugin) installedPlugins(ctx context.Context, withOrgs bool) ([]installed, error) {
-	name, vendor := written(p.manifest["name"]), written(p.manifest["vendor"])
 	p.refusing("reading the plugins from VCF Automation")
 	body, rc := p.api(ctx, http.MethodGet, "/cloudapi/extensions/ui", nil)
 	if rc != 0 {
 		return nil, errSaid
 	}
+	unreadable := errors.New("VCF Automation's list of plugins came in a form this installer cannot read, so whether it has the plugin is not known")
+	value, _ := doc.Parse(body)
+	list, isList := value.([]any)
+	if !isList {
+		return nil, unreadable
+	}
 	var all []installed
-	list, _ := doc.Parse(body)
-	for _, item := range doc.List(list) {
-		if doc.At(item, "pluginName") != any(name) || doc.At(item, "vendor") != any(vendor) {
+	for _, item := range list {
+		if _, isObject := item.(map[string]any); !isObject {
+			return nil, unreadable
+		}
+		if doc.At(item, "pluginName") != any(pluginName) || doc.At(item, "vendor") != any(pluginVendor) {
 			continue
 		}
-		one := installed{id: written(doc.At(item, "id")), version: doc.Text(doc.At(item, "version")),
+		one := installed{id: doc.Text(doc.At(item, "id")), version: doc.Text(doc.At(item, "version")),
 			status: doc.Text(doc.At(item, "plugin_status")), enabled: doc.At(item, "enabled") != any(false)}
+		if !pluginID.MatchString(one.id) {
+			return nil, unreadable
+		}
 		if withOrgs {
 			got := p.send(ctx, http.MethodGet, "/cloudapi/extensions/ui/"+one.id+"/tenants", nil)
 			switch {
 			case got.ok():
 				value, _ := doc.Parse(got.Body)
-				refs := doc.List(value)
-				if refs == nil {
-					refs = doc.List(doc.At(value, "values"))
+				refs, isList := value.([]any)
+				if !isList {
+					refs, isList = doc.At(value, "values").([]any)
 				}
-				for _, ref := range refs {
-					one.orgs = append(one.orgs, doc.Text(doc.At(ref, "name")))
-					one.orgIDs = append(one.orgIDs, doc.Text(doc.At(ref, "id")))
-				}
+				one.orgs, one.orgIDs, one.orgsWhy = references(refs, isList)
 			case got.Code == http.StatusNotFound || got.Code == http.StatusMethodNotAllowed || got.Code == http.StatusNotImplemented:
 				one.unsaid = true
 			case got.Code == 0:
@@ -529,6 +587,58 @@ func (p *plugin) installedPlugins(ctx context.Context, withOrgs bool) ([]install
 		all = append(all, one)
 	}
 	return all, nil
+}
+
+// pluginID is a plugin's ID as it can go into a path.
+var pluginID = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
+
+// references is the names and IDs of a list of organizations; why says so if it is not one in
+// which each has both.
+func references(refs []any, isList bool) (names, ids []string, why string) {
+	const unreadable = "an answer in a form this installer cannot read"
+	if !isList {
+		return nil, nil, unreadable
+	}
+	for _, ref := range refs {
+		name, id := doc.Text(doc.At(ref, "name")), doc.Text(doc.At(ref, "id"))
+		if name == "" || id == "" {
+			return nil, nil, unreadable
+		}
+		names, ids = append(names, name), append(ids, id)
+	}
+	return names, ids, ""
+}
+
+// organizations is every organization VCF Automation has but the provider's own, by name and by
+// ID; why is why it did not say.
+func (p *plugin) organizations(ctx context.Context) (names, ids []string, why string) {
+	for page := 1; ; page++ {
+		got := p.send(ctx, http.MethodGet, fmt.Sprintf("/cloudapi/1.0.0/orgs?page=%d&pageSize=128", page), nil)
+		switch {
+		case got.Code == 0:
+			return nil, nil, string(got.Body)
+		case !got.ok():
+			return nil, nil, strings.TrimSpace(fmt.Sprintf("HTTP %03d %s", got.Code, refusal(got.Body)))
+		}
+		value, _ := doc.Parse(got.Body)
+		refs, isList := doc.At(value, "values").([]any)
+		some, their, why := references(refs, isList)
+		if why != "" {
+			return nil, nil, why
+		}
+		for i, name := range some {
+			if name != providerOrg {
+				names, ids = append(names, name), append(ids, their[i])
+			}
+		}
+		pages, err := strconv.Atoi(doc.Text(doc.At(value, "pageCount")))
+		if err != nil || pages < 1 || pages > 1000 {
+			return nil, nil, "an answer in a form this installer cannot read"
+		}
+		if page >= pages {
+			return names, ids, ""
+		}
+	}
 }
 
 // show says what VCF Automation has of the plugin.
@@ -602,15 +712,36 @@ func (p *plugin) checkInstall(ctx context.Context, id, version string) error {
 		if one.status != "ready" || !one.enabled {
 			differ("the plugin is %s, not ready and enabled", one.state())
 		}
+		// Published to the organizations asked for, and to no other: what VCF Automation does not
+		// say is not checked, and that is a difference too.
 		switch {
 		case one.orgsWhy != "":
 			differ("the organizations it is published to could not be read, so they could not be checked: %s", one.orgsWhy)
 		case one.unsaid:
+			differ("VCF Automation does not say which organizations the plugin is published to, so that could not be checked")
 		case p.o.allOrgs:
-		default:
-			for _, org := range p.o.orgs {
-				if !slices.Contains(one.orgs, org) {
+			every, ids, why := p.organizations(ctx)
+			if why != "" {
+				differ("VCF Automation's organizations could not be read, so that the plugin is published to every one could not be checked: %s", why)
+			}
+			for i, org := range every {
+				if !slices.Contains(one.orgIDs, ids[i]) {
 					differ("the plugin is not published to organization %s", org)
+				}
+			}
+		default:
+			// By ID, where this run has each organization's from VCF Automation; by name otherwise.
+			byID := len(p.orgIDs) == len(p.o.orgs)
+			var wanted []string
+			for _, org := range p.o.orgs {
+				wanted = append(wanted, p.orgIDs[org])
+				if has := slices.Contains(one.orgs, org); (byID && !slices.Contains(one.orgIDs, p.orgIDs[org])) || (!byID && !has) {
+					differ("the plugin is not published to organization %s", org)
+				}
+			}
+			for i, org := range one.orgs {
+				if asked := slices.Contains(p.o.orgs, org); (byID && !slices.Contains(wanted, one.orgIDs[i])) || (!byID && !asked) {
+					differ("the plugin is also published to organization %s, which was not asked for", org)
 				}
 			}
 		}
@@ -633,21 +764,20 @@ func (p *plugin) checkInstall(ctx context.Context, id, version string) error {
 // --- What changes, asked before anything does ----------------------------------------------------------
 
 // change removes the installed plugin, and installs and publishes the new one, once the answer to
-// what that changes is yes.
+// what that changes is yes. What it removes is VKS Terminal's plugin, found by its name: and an
+// install refuses, before it removes anything, to put an older version in the place of a newer one.
 func (p *plugin) change(ctx context.Context) error {
-	name, vendor := written(p.manifest["name"]), written(p.manifest["vendor"])
-	p.refusing("reading the plugins from VCF Automation")
-	body, rc := p.api(ctx, http.MethodGet, "/cloudapi/extensions/ui", nil)
-	if rc != 0 {
-		return errSaid
+	name := pluginName
+	found, err := p.installedPlugins(ctx, false)
+	if err != nil {
+		if errors.Is(err, errSaid) {
+			return err
+		}
+		return fmt.Errorf("%w. Nothing changed.", err)
 	}
 	var ids, versions []string
-	list, _ := doc.Parse(body)
-	for _, item := range doc.List(list) {
-		if doc.At(item, "pluginName") == any(name) && doc.At(item, "vendor") == any(vendor) {
-			ids = append(ids, written(doc.At(item, "id")))
-			versions = append(versions, doc.Text(doc.At(item, "version")))
-		}
+	for _, one := range found {
+		ids, versions = append(ids, one.id), append(versions, one.version)
 	}
 	old := strings.Join(versions, ", ")
 	ask := func(question string) error {
@@ -666,10 +796,24 @@ func (p *plugin) change(ctx context.Context) error {
 			fmt.Fprintf(p.stdout, "Removed: nothing of %s is left in VCF Automation\n", name)
 			return nil
 		}
-		if err := ask(fmt.Sprintf("Remove %s %s from VCF Automation, for every organization?", name, old)); err != nil {
+		if err := ask(fmt.Sprintf("Remove %s %s from VCF Automation %s, for every organization? The portal loses its %s page; users' toolboxes and the add-on stay.",
+			name, old, p.o.vcfa, name)); err != nil {
 			return err
 		}
 	} else {
+		newVersion = written(p.manifest["version"])
+		if !release.Semver.MatchString(newVersion) {
+			return fmt.Errorf("the plugin's version, %s, is not one (such as 1.2.3). Nothing changed.", oneline(strings.Fields(newVersion)))
+		}
+		// An older plugin is never put in the place of a newer one: the newer one is removed first,
+		// by whoever means to go back.
+		for _, v := range versions {
+			if release.Semver.MatchString(v) && older(newVersion, v) {
+				return fmt.Errorf("VCF Automation has %s %s, newer than this plugin's %s (a pre-release, such as 1.2.0-rc.1, is older than 1.2.0). "+
+					"Nothing changed: remove it first with plugin --remove to go back to an older version.", name, v, newVersion)
+			}
+		}
+		p.orgIDs = map[string]string{}
 		for _, org := range p.o.orgs {
 			p.refusing("reading organization " + org + " from VCF Automation")
 			body, rc := p.api(ctx, http.MethodGet, "/cloudapi/1.0.0/orgs?filter="+escape("name=="+org), nil)
@@ -682,15 +826,15 @@ func (p *plugin) change(ctx context.Context) error {
 				return fmt.Errorf("VCF Automation has no organization %s. Nothing changed.", org)
 			}
 			refs = append(refs, fmt.Sprintf(`{"name":%s,"id":%s}`, compact(org), compact(written(id))))
+			p.orgIDs[org] = written(id)
 		}
-		newVersion = written(p.manifest["version"])
 		who = "every organization"
 		if !p.o.allOrgs {
 			who = strings.Join(p.o.orgs, " ") + " only"
 		}
-		question := fmt.Sprintf("Install %s %s in VCF Automation, published to %s?", name, newVersion, who)
+		question := fmt.Sprintf("Install %s %s in VCF Automation %s, published to %s?", name, newVersion, p.o.vcfa, who)
 		if len(ids) > 0 {
-			question = fmt.Sprintf("Replace %s %s in VCF Automation with %s, published to %s?", name, old, newVersion, who)
+			question = fmt.Sprintf("Replace %s %s in VCF Automation %s with %s, published to %s?", name, old, p.o.vcfa, newVersion, who)
 		}
 		if err := ask(question); err != nil {
 			return err
@@ -711,8 +855,14 @@ func (p *plugin) change(ctx context.Context) error {
 		}
 	}
 
-	// Remove the installed plugin.
+	// Remove the installed plugin. A run that stops from here on has changed something: what it
+	// leaves is said from the first removal on, not only once every copy is gone.
 	for _, id := range ids {
+		if p.o.remove {
+			p.unfinished.set(name + " is not all removed from VCF Automation")
+		} else {
+			p.unfinished.set(name + " may not be installed now")
+		}
 		p.con.Info("Removing %s %s (%s) from VCF Automation", name, old, id)
 		p.refusing("VCF Automation refused the removal")
 		if _, rc := p.api(ctx, http.MethodDelete, "/cloudapi/extensions/ui/"+id, nil); rc != 0 {
@@ -725,6 +875,7 @@ func (p *plugin) change(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("removed, but the check of what VCF Automation has left did not finish. plugin --status runs it again.")
 		}
+		p.unfinished.set("") // what is left is said here
 		if len(left) > 0 {
 			p.con.Info("Not everything is removed. Left:")
 			for _, one := range left {
@@ -740,7 +891,8 @@ func (p *plugin) change(ctx context.Context) error {
 	p.unfinished.set(name + " is not installed now")
 	p.con.Info("Registering %s %s in VCF Automation", name, newVersion)
 	p.refusing("VCF Automation refused the registration")
-	if body, rc = p.api(ctx, http.MethodPost, "/cloudapi/extensions/ui", registration(p.manifest)); rc != 0 {
+	body, rc := p.api(ctx, http.MethodPost, "/cloudapi/extensions/ui", registration(p.manifest))
+	if rc != 0 {
 		return errSaid
 	}
 	registered, _ := doc.Parse(body)
@@ -758,10 +910,14 @@ func (p *plugin) change(ctx context.Context) error {
 	}
 	upload := uploadAddress(got.Header)
 	if !strings.HasPrefix(upload, p.o.vcfa+"/") {
-		if upload == "" {
-			upload = "none"
+		// Only where it points is said: the rest of such an address can hold what lets one upload.
+		where := "none"
+		if at, err := url.Parse(upload); upload != "" && err == nil && at.Host != "" {
+			where = at.Scheme + "://" + at.Host
+		} else if upload != "" {
+			where = "one that is not an address"
 		}
-		return fmt.Errorf("VCF Automation gave no upload address for the plugin, or one elsewhere: %s", upload)
+		return fmt.Errorf("VCF Automation gave no upload address for the plugin, or one elsewhere: %s", where)
 	}
 	got = call(ctx, p.client, http.MethodPut, upload,
 		map[string]string{"Authorization": "Bearer " + p.bearer, "Content-Type": "application/octet-stream"}, prepared)

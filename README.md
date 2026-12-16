@@ -97,7 +97,8 @@ unsigned Supervisor Service:
 
 To switch ways, remove the current one first with `install-vks-terminal-vcfa addon --remove`.
 A remove takes the add-on off the Supervisor's clusters, with each cluster's settings for it, and
-deletes every user's toolbox: [what it removes, and what `--status` shows](addon/README.md#status-and-remove).
+deletes every user's toolbox with the files in it: [what it removes, what it leaves, and what
+`--status` shows](addon/README.md#status-and-remove).
 Options go after the command, and are the same on every system; `addon --help` and `plugin --help`
 list them, and `--version` says which release the installer installs.
 

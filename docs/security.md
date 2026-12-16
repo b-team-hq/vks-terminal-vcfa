@@ -73,11 +73,14 @@ file is the release's is [below](#building-and-releasing).
 
 It verifies every TLS connection, and downloads only over HTTPS, redirects included. It connects
 through the proxy that `HTTPS_PROXY` names, if one is set and `NO_PROXY` does not except the host;
-what it verifies is the same. With `--ca`, it trusts that CA only. Without it:
+what it verifies is the same. With `--ca`, it trusts that CA only, and not the machine's CAs; for
+the Supervisor, `addon` then takes that CA or, if it does not sign the Supervisor's certificate,
+the CA in vCenter's own CA list that does, and names it before it signs in there. Without `--ca`:
 
 - `plugin` takes the root CA VCF Automation sends, which toolbox pods then trust too. If VCF
   Automation sends none and the machine trusts its certificate, that is taken for a public CA, and
-  pods get none.
+  pods get none. Of a `--ca` file, only the certificates go into the plugin, which every user of
+  the portal can read: a file with a private key in it is refused.
 - `addon` trusts vCenter by the machine's CAs, or else by the root CA in vCenter's own CA list
   (`/certs/download.zip`). It trusts the Supervisor by the CA in that list that signs it, read once
   vCenter is trusted.
