@@ -81,6 +81,10 @@ RUN files=$(gofmt -l cmd/vks-terminal-files internal/upload); [ -z "$files" ] ||
 # The operating system: a root filesystem (/rootfs) cut from Ubuntu 24.04 packages with Canonical's
 # Chisel, holding only the files of the slices listed below; no apt, no dpkg. Chisel reads the noble,
 # noble-updates and noble-security pockets, so every rebuild takes Ubuntu's security fixes.
+# The build does not use apt either. apt fails when Ubuntu's servers disagree while they copy a new
+# publication ("Mirror sync in progress?"), and some lagged for hours on 2026-12-16, failing every
+# release try. Chisel fetches each index by its hash (acquire-by-hash), so it gets one consistent
+# state from whichever server answers.
 FROM ${UBUNTU} AS os
 # Chisel, and the chisel-releases commit whose slice definitions it cuts, pinned by their digests.
 # Each download is checked against its digest before it is unpacked. (Not with ADD --checksum, which
@@ -89,8 +93,6 @@ ARG CHISEL_VERSION=v1.5.1
 ARG CHISEL_SHA384=89612f46de83e850aae11fca26a32a22cc2964891f2cc538211b906787d2b83e4496fa203a5074e06a9932f1fbe84a73
 ARG RELEASES_COMMIT=c4cf1e9df3801c8df1e5714f386a599e0e50cb20
 ARG RELEASES_SHA256=a6216d7ded9245ddd65e1dff11e6bf98e40144dc6ced2265ad7ca2a62b77afce
-# What this stage runs on: CA certificates for Chisel's downloads, jq and zstd for dpkg-status.
-RUN apt-get update -q && apt-get install -y -q --no-install-recommends ca-certificates jq zstd
 ADD https://github.com/canonical/chisel/releases/download/${CHISEL_VERSION}/chisel_${CHISEL_VERSION}_linux_amd64.tar.gz \
     /build/chisel.tgz
 RUN echo "${CHISEL_SHA384}  /build/chisel.tgz" | sha384sum -c - \
@@ -112,6 +114,13 @@ RUN mkdir /rootfs && chisel cut --release /build/releases --root /rootfs \
       dtach_bins bash-completion_scripts \
       git_bins git_http-support openssh-client_bins openssh-client_config
 # One dpkg record per package in /var/lib/dpkg/status.d, so that vulnerability scanners see them.
+# dpkg-status runs on jq and zstd, which Chisel cuts too, into /tools: they run there with that
+# root's own C library, through its own loader, not the build image's.
+RUN mkdir /tools && chisel cut --release /build/releases --root /tools jq_bins zstd_bins \
+ && for tool in jq zstd; do \
+      printf '#!/bin/sh\nexec /tools/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 --library-path /tools/usr/lib/x86_64-linux-gnu /tools/usr/bin/%s "$@"\n' \
+        "$tool" > "/usr/local/bin/$tool" && chmod 0755 "/usr/local/bin/$tool" && "$tool" --version; \
+    done
 COPY --chmod=0755 os/dpkg-status /build/dpkg-status
 RUN /build/dpkg-status /rootfs
 # What the git slices leave out: git's templates folder, empty, without which git init and git clone
@@ -150,7 +159,8 @@ RUN mkdir -p /out/usr/local/share/vks-terminal/versions \
 FROM ${UBUNTU} AS clis
 ARG AQUA_VERSION=v2.66.1
 ARG AQUA_SHA256=1cd648c1835dcdfc60d935a169993f55551cfb948a0f5a442af5b51f2a28a8d1
-RUN apt-get update -q && apt-get install -y -q --no-install-recommends ca-certificates
+# CA certificates for aqua's downloads: the os stage's, Ubuntu's ca-certificates as Chisel cut it.
+COPY --from=os /rootfs/etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 ADD https://github.com/aquaproj/aqua/releases/download/${AQUA_VERSION}/aqua_linux_amd64.tar.gz /build/aqua.tgz
 RUN echo "${AQUA_SHA256}  /build/aqua.tgz" | sha256sum -c - \
  && tar -xzf /build/aqua.tgz -C /usr/local/bin aqua
