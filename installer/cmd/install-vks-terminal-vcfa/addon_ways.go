@@ -147,13 +147,15 @@ func (a *addon) everyCluster(ctx context.Context, s supervisor) error {
 		}
 	}
 	a.con.Info("Waiting for the Supervisor to configure the service")
-	var state, notes string
+	var state, at, notes string
 	inError := 0
 	configured, err := a.poll(ctx, 90, 10*time.Second, func() (bool, error) {
-		state, notes = a.configured(ctx, on+"/"+svc)
+		state, at, notes = a.configured(ctx, on+"/"+svc)
 		if state != "ERROR" {
 			inError = 0
-			return state == "CONFIGURED", nil
+			// CONFIGURED at the version it had is vCenter's report from before an upgrade: it goes
+			// on giving that for a moment before it begins.
+			return state == "CONFIGURED" && at == ver, nil
 		}
 		// vCenter can report a service in ERROR for a moment, before the Supervisor has taken up
 		// what it was just given: only an ERROR that stays ends the run.
@@ -173,7 +175,7 @@ func (a *addon) everyCluster(ctx context.Context, s supervisor) error {
 		return err
 	}
 	if !configured {
-		if state == "" {
+		if state = strings.TrimSpace(state + " " + at); state == "" {
 			state = "not configured"
 		}
 		return fmt.Errorf("the service is not configured after 15 minutes (%s%s)", state, after(": ", notes))
@@ -323,14 +325,14 @@ func (a *addon) active(ctx context.Context, path, what, pending string) error {
 	return nil
 }
 
-// configured is the state of the service on the Supervisor, and what vCenter notes about it.
-// vCenter does not find a service that it has just been told to install, for a moment: that is the
-// service not configured yet, and nothing to say.
-func (a *addon) configured(ctx context.Context, path string) (state, notes string) {
+// configured is the state of the service on the Supervisor, the version it has there, and what
+// vCenter notes about it. vCenter does not find a service that it has just been told to install,
+// for a moment: that is the service not configured yet, and nothing to say.
+func (a *addon) configured(ctx context.Context, path string) (state, version, notes string) {
 	a.refusing("reading the service on the Supervisor from vCenter")
 	body, _ := a.vcapi(ctx, http.MethodGet, path, nil, true)
 	value, _ := doc.Parse(body)
-	return doc.Text(doc.At(value, "config_status")), serviceMessages(value)
+	return doc.Text(doc.At(value, "config_status")), doc.Text(doc.At(value, "current_version")), serviceMessages(value)
 }
 
 // serviceMessages is what vCenter says about a service on a Supervisor, in one line: the text of
