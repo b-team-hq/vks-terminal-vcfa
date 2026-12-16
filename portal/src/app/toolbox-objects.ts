@@ -24,13 +24,13 @@ const DNS_LABEL = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 const REPOSITORY = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?(\/[a-z0-9]+([._-][a-z0-9]+)*)+$/;
 
 /**
- * The ConfigMap key of the toolbox's idle settings (toolbox-idle.env, read by toolbox-start): the
+ * The ConfigMap key of the toolbox's idle settings (toolbox-idle.env, read by toolbox start): the
  * one part of the pod's settings that its user may change without the pod losing their session
  * (see ToolboxPod), since it only says when the pod ends itself.
  */
 export const IDLE_KEY = 'toolbox-idle.env';
 
-/** What the image's start (toolbox-start) prints when the pod is ready, or cannot be. */
+/** What the image's start (toolbox start) prints when the pod is ready, or cannot be. */
 export const READY_LINE = 'vks-terminal: ready';
 export const FAILED_LINE = 'vks-terminal: install failed';
 
@@ -148,7 +148,7 @@ export function toolboxImage(addon: AddonSettings, cluster: VksCluster, registry
 }
 
 /**
- * The pod's settings file, vks-terminal.env, for the image's toolbox-start and vks-terminal-auth:
+ * The pod's settings file, vks-terminal.env, for the image's toolbox start and vks-terminal-auth:
  * KEY='value' lines, the values restricted to safe characters.
  */
 function settingsFile(values: [string, string][]): string {
@@ -272,7 +272,7 @@ export function toolboxObjects(o: {
       // only as the user, and has nothing to fall back on if the user's kubeconfig is missing.
       automountServiceAccountToken: false,
       enableServiceLinks: false,
-      // toolbox-start exits 0 only when it ends an unused toolbox (idleSettings), which ends the
+      // toolbox start exits 0 only when it ends an unused toolbox (idleSettings), which ends the
       // pod for good; a crash restarts the container, with the user's files.
       restartPolicy: 'OnFailure',
       securityContext: {
@@ -313,7 +313,7 @@ export function toolboxObjects(o: {
 }
 
 /**
- * The toolbox's idle settings, toolbox-idle.env, from the add-on's: toolbox-start ends the pod after
+ * The toolbox's idle settings, toolbox-idle.env, from the add-on's: toolbox start ends the pod after
  * IDLE_HOURS with nobody connected and nothing running in it, or BUSY_HOURS after anyone was last
  * connected even if something still runs (0: never).
  */
@@ -323,7 +323,7 @@ export function idleSettings(addon: AddonSettings): string {
 }
 
 /**
- * Whether POD ended by itself because it went unused (toolbox-start's idle end): it succeeded,
+ * Whether POD ended by itself because it went unused (toolbox start's idle end): it succeeded,
  * which nothing else makes a toolbox do.
  */
 export function toolboxEndedUnused(pod: PodObject): boolean {

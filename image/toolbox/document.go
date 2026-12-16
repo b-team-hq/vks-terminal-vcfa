@@ -73,7 +73,7 @@ func jsonValue(b *strings.Builder, value any, indent int) {
 		}
 		b.WriteString(spaces(indent) + "]")
 	default:
-		panic(fmt.Sprintf("toolbox-info: a %T in the document", value))
+		panic(fmt.Sprintf("toolbox: a %T in the document", value))
 	}
 }
 
@@ -158,7 +158,7 @@ func (y *yamlWriter) fields(o object, indent int, first string) {
 			}
 			y.b.WriteString(" []")
 		default:
-			panic(fmt.Sprintf("toolbox-info: a %T in the document", f.value))
+			panic(fmt.Sprintf("toolbox: a %T in the document", f.value))
 		}
 		y.b.WriteString("\n")
 	}

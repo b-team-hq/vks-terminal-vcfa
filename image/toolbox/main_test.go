@@ -80,8 +80,8 @@ func setVersion(t *testing.T, v string) {
 func runOK(t *testing.T, e env, args ...string) string {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	if status := run(args, &stdout, &stderr, e); status != 0 {
-		t.Fatalf("toolbox-info %v: exit status %d, stderr %q", args, status, stderr.String())
+	if status := info(args, &stdout, &stderr, e); status != 0 {
+		t.Fatalf("toolbox info %v: exit status %d, stderr %q", args, status, stderr.String())
 	}
 	return stdout.String()
 }
@@ -123,7 +123,7 @@ clis:
 # (vks-terminal-auth status). For another context: kubectl --context <name> ...
 `
 	if got != want {
-		t.Errorf("toolbox-info:\n%s\nwant:\n%s", got, want)
+		t.Errorf("toolbox info:\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -132,7 +132,7 @@ func TestJSON(t *testing.T) {
 	out := runOK(t, pod(t), "-o", "json")
 	var got any
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
-		t.Fatalf("toolbox-info -o json is not JSON: %v\n%s", err, out)
+		t.Fatalf("toolbox info -o json is not JSON: %v\n%s", err, out)
 	}
 	want := map[string]any{
 		"vksTerminal": "0.7.0",
@@ -156,15 +156,15 @@ func TestJSON(t *testing.T) {
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("toolbox-info -o json:\n%s", out)
+		t.Errorf("toolbox info -o json:\n%s", out)
 	}
 	// The fields keep the documented order, and the output is indented by two spaces.
 	if !strings.HasPrefix(out, "{\n  \"vksTerminal\": \"0.7.0\",\n  \"kubernetes\": \"1.36\",\n") {
-		t.Errorf("toolbox-info -o json starts:\n%s", out[:min(len(out), 80)])
+		t.Errorf("toolbox info -o json starts:\n%s", out[:min(len(out), 80)])
 	}
 	for _, flags := range [][]string{{"--output", "json"}, {"-output=json"}, {"--output=json"}} {
 		if again := runOK(t, pod(t), flags...); again != out {
-			t.Errorf("toolbox-info %v differs from -o json", flags)
+			t.Errorf("toolbox info %v differs from -o json", flags)
 		}
 	}
 }
@@ -179,45 +179,45 @@ func TestNoPod(t *testing.T) {
 	got := runOK(t, e)
 	for _, line := range []string{"cluster: null\n", "kubectl:\n  currentContext: null\n  contexts: []\n"} {
 		if !strings.Contains(got, line) {
-			t.Errorf("toolbox-info has no %q:\n%s", line, got)
+			t.Errorf("toolbox info has no %q:\n%s", line, got)
 		}
 	}
 	if strings.Contains(got, "#") {
-		t.Errorf("toolbox-info outside a pod has a comment:\n%s", got)
+		t.Errorf("toolbox info outside a pod has a comment:\n%s", got)
 	}
-	if brief := runOK(t, e, "--brief"); brief != "VKS toolbox, Kubernetes 1.36\nTools and details: toolbox-info\n" {
-		t.Errorf("toolbox-info --brief:\n%s", brief)
+	if brief := runOK(t, e, "--brief"); brief != "VKS toolbox, Kubernetes 1.36\nTools and details: toolbox info\n" {
+		t.Errorf("toolbox info --brief:\n%s", brief)
 	}
 }
 
 func TestBrief(t *testing.T) {
 	e := pod(t)
 	want := "VKS toolbox for my-cluster (vSphere Namespace my-namespace), Kubernetes 1.36\n" +
-		"kubectl, helm and k9s act as you on my-cluster while VKS Terminal is connected. Session: vks-terminal-auth status. Tools: toolbox-info\n"
+		"kubectl, helm and k9s act as you on my-cluster while VKS Terminal is connected. Session: vks-terminal-auth status. Tools: toolbox info\n"
 	if got := runOK(t, e, "--brief"); got != want {
-		t.Errorf("toolbox-info --brief:\n%s\nwant:\n%s", got, want)
+		t.Errorf("toolbox info --brief:\n%s\nwant:\n%s", got, want)
 	}
 	// Before vks-terminal-auth setup has written the kubeconfig.
 	e.kubeconfigs = []string{filepath.Join(t.TempDir(), "config")}
 	want = "VKS toolbox for my-cluster (vSphere Namespace my-namespace), Kubernetes 1.36\n" +
-		"Tools and details: toolbox-info\n"
+		"Tools and details: toolbox info\n"
 	if got := runOK(t, e, "--brief"); got != want {
-		t.Errorf("toolbox-info --brief without a kubeconfig:\n%s\nwant:\n%s", got, want)
+		t.Errorf("toolbox info --brief without a kubeconfig:\n%s\nwant:\n%s", got, want)
 	}
 }
 
 func TestUsage(t *testing.T) {
 	for _, args := range [][]string{{"-o", "xml"}, {"details"}, {"--verbose"}, {"-o"}} {
 		var stdout, stderr bytes.Buffer
-		if status := run(args, &stdout, &stderr, pod(t)); status != 2 || stdout.Len() > 0 {
-			t.Errorf("toolbox-info %v: exit status %d, stdout %q; want 2 and none", args, status, stdout.String())
+		if status := info(args, &stdout, &stderr, pod(t)); status != 2 || stdout.Len() > 0 {
+			t.Errorf("toolbox info %v: exit status %d, stdout %q; want 2 and none", args, status, stdout.String())
 		}
-		if !strings.Contains(stderr.String(), "usage: toolbox-info") && !strings.Contains(stderr.String(), "yaml and json") {
-			t.Errorf("toolbox-info %v: stderr %q", args, stderr.String())
+		if !strings.Contains(stderr.String(), "usage: toolbox info") && !strings.Contains(stderr.String(), "yaml and json") {
+			t.Errorf("toolbox info %v: stderr %q", args, stderr.String())
 		}
 	}
-	if got := runOK(t, pod(t), "-h"); !strings.HasPrefix(got, "usage: toolbox-info") {
-		t.Errorf("toolbox-info -h:\n%s", got)
+	if got := runOK(t, pod(t), "-h"); !strings.HasPrefix(got, "usage: toolbox info") {
+		t.Errorf("toolbox info -h:\n%s", got)
 	}
 }
 

@@ -1,6 +1,6 @@
-# What toolbox-start leaves in a pod made by the VKS Terminal page.
+# What toolbox start leaves in a pod made by the VKS Terminal page.
 process:
-  toolbox-start:
+  toolbox:
     running: true
 
 user:
