@@ -234,7 +234,7 @@ request changes; merge once **CI result** is green.
 | [addon/](addon/README.md) | The vks-terminal VKS add-on, which turns VKS Terminal on for a cluster | `make render DOMAIN=… PULL=…` | CI releases it into a throwaway registry |
 | [auth/](auth/README.md) | vks-terminal-auth, which gives kubectl the user's identity | `make` | `make check` |
 | [image/](image/README.md) | The toolbox images, one per Kubernetes minor version | `make` | `make test` |
-| [installer/](installer/README.md) | `install-vks-terminal-vcfa`, in Go: one file for each system, with `addon` for a vSphere administrator and `plugin` for a provider administrator | `make build` | `make check test` (whole, against a fake vCenter and a fake VCF Automation on this machine: [test/installer](test/installer)) |
+| [installer/](installer/README.md) | `install-vks-terminal-vcfa`, in Go: one file for each system, with `addon` for a vSphere administrator and `plugin` for a provider administrator | `make build` | `make check test-build` (the unit tests, and this machine's build; a whole install needs a lab) |
 | [portal/](portal/README.md) | The VKS Terminal page, a VCF Automation portal plugin | `npm ci && npm run build` | Install it on a test VCF |
 
 ## Learn more

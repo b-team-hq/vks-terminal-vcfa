@@ -37,7 +37,6 @@ With podman, on macOS or Linux. Go runs in a container pinned by digest, without
 make check        # gofmt, go vet for Linux, macOS and Windows, and the unit tests
 make build        # dist/install-vks-terminal-vcfa_<system>_<machine>, for every system a release has it for
 make test-build   # this machine's build: its version, and the licences in it
-make test         # this machine's build, whole, against a fake vCenter and a fake VCF Automation (needs python3 and openssl)
 ```
 
 A build is named for what `uname -s` and `uname -m` say on the system it runs on, such as
@@ -64,17 +63,10 @@ arrived: there, run the Linux build in WSL.
 `make check` runs the unit tests of each package. They need no vCenter and no VCF Automation: the
 packages' servers are made in the tests.
 
-`make test` runs the built installer, whole, in the scenarios of
-[`../test/installer`](../test/installer). For `addon`: each way on a Supervisor that has nothing,
-that way, the other way or both; upgrades; the wait for each cluster's add-on, and an install
-whose check finds something missing or unreadable; `--status` with clusters and users' toolboxes;
-`--remove` of either way and of both, with what it deletes, what it leaves to VKS and vCenter, and
-each thing that can be left behind; a private registry; several Supervisors. For `plugin`: a first
-install, replacing an installed plugin, publishing to some organizations or to all, the check of
-what was published, `--status`, `--remove`, and a caller's own access token.
-For both: the questions asked on a terminal and what is said without one, trusting a CA by its
-fingerprint, Ctrl-C, and what the server refuses. `fakes.py` there is the vCenter with its
-Supervisors, and the VCF Automation: the Supervisor there does what VKS does with the add-on's
-registration, as far as the installer reads it. The builds in `dist/test` are for these tests: they differ
-from a release's in one thing, that their waits between tries take no time. CI runs the scenarios
-with the build of each system, on that system.
+`make test-build` runs this machine's build as far as it goes without a vCenter: its version and
+the licences in it. CI does the same with the build of each system, on that system, and asks each
+for its help.
+
+A whole install, status or remove needs a vCenter with a Supervisor and VKS, and a VCF Automation
+for the plugin. The repository has no stand-in for them, so nothing here or in CI runs one: try a
+change to what the installer does against a lab before it is released.

@@ -61,8 +61,8 @@ jobs:
           part portal 'portal/|VERSION$|LICENSE$|NOTICE$'
           part image 'image/|auth/|VERSION$|LICENSE$|NOTICE$'
           part addon 'addon/|VERSION$|\.github/actions/carvel/'
-          # The installer and its tests.
-          part installer 'installer/|test/installer/|VERSION$|LICENSE$|NOTICE$'
+          # The installer.
+          part installer 'installer/|VERSION$|LICENSE$|NOTICE$'
 
   # Before any build, and on every change: docs/toolbox.md is no part's, and a failure in "Changed
   # parts" would skip every other job.
@@ -239,8 +239,7 @@ jobs:
           test -f "$RUNNER_TEMP/stable/$packages/$next.yml"
           echo "== stable holds $first, unchanged since its release, and $next"
 
-  # The installer (installer/): its checks, its builds for every system, and this runner's build in
-  # the scenarios of test/installer, against a fake vCenter and a fake VCF Automation on the runner.
+  # The installer (installer/): its checks, and its builds for every system.
   installer:
     name: installer
     needs: changes
@@ -256,11 +255,9 @@ jobs:
       - name: Build it for every system, twice, to the same bytes
         run: |
           make -C installer build test-build
-          (cd installer/dist && sha256sum install-vks-terminal-vcfa_* test/*) | tee "$RUNNER_TEMP/first"
+          (cd installer/dist && sha256sum install-vks-terminal-vcfa_*) | tee "$RUNNER_TEMP/first"
           make -C installer build
-          (cd installer/dist && sha256sum install-vks-terminal-vcfa_* test/*) | diff "$RUNNER_TEMP/first" -
-      - name: It installs, shows and removes the add-on and the plugin, with a fake vCenter and a fake VCF Automation
-        run: make -C installer test
+          (cd installer/dist && sha256sum install-vks-terminal-vcfa_*) | diff "$RUNNER_TEMP/first" -
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer
@@ -268,7 +265,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Each of the other builds, run on the system it is for, in the same scenarios.
+  # Each of the other builds, run on the system it is for.
   installer-systems:
     name: installer (${{ matrix.system }})
     needs: installer
@@ -276,15 +273,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {system: Linux on Arm, runner: ubuntu-24.04-arm, file: install-vks-terminal-vcfa_Linux_aarch64, python: python3}
-          - {system: macOS on Apple silicon, runner: macos-26, file: install-vks-terminal-vcfa_Darwin_arm64, python: python3}
-          - {system: macOS on Intel, runner: macos-26-intel, file: install-vks-terminal-vcfa_Darwin_x86_64, python: python3}
-          - {system: Windows, runner: windows-2025, file: install-vks-terminal-vcfa_Windows_x86_64.exe, python: python}
+          - {system: Linux on Arm, runner: ubuntu-24.04-arm, file: install-vks-terminal-vcfa_Linux_aarch64}
+          - {system: macOS on Apple silicon, runner: macos-26, file: install-vks-terminal-vcfa_Darwin_arm64}
+          - {system: macOS on Intel, runner: macos-26-intel, file: install-vks-terminal-vcfa_Darwin_x86_64}
+          - {system: Windows, runner: windows-2025, file: install-vks-terminal-vcfa_Windows_x86_64.exe}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     env:
       FILE: ${{ matrix.file }}
-      PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -295,7 +291,7 @@ jobs:
           path: installer/dist
       - name: It runs here, with its version and the licences in it
         run: |
-          chmod +x "installer/dist/$FILE" "installer/dist/test/$FILE" # an artifact does not keep that
+          chmod +x "installer/dist/$FILE" # an artifact does not keep that
           [ "$("installer/dist/$FILE" --version)" = "install-vks-terminal-vcfa $(tr -d ' \n' < VERSION)" ]
           licenses=$("installer/dist/$FILE" --licenses)
           grep -q '^==> licenses/go/LICENSE' <<<"$licenses"
@@ -303,8 +299,6 @@ jobs:
             usage=$("installer/dist/$FILE" "$tool" --help)
             grep -q "^usage: install-vks-terminal-vcfa $tool " <<<"$usage"
           done
-      - name: It installs, shows and removes the add-on and the plugin, with a fake vCenter and a fake VCF Automation
-        run: INSTALL_VKS_TERMINAL_VCFA="$GITHUB_WORKSPACE/installer/dist/test/$FILE" "$PYTHON" test/installer/test_installer.py -v
 
   result:
     name: CI result

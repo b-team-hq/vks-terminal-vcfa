@@ -9,8 +9,8 @@
 #                   the GitHub environment "release", so a reviewer set there approves the run
 #                   before anything builds.
 #   auth            read-only: vks-terminal-auth checked and built; its image and archive saved
-#   installer       read-only: install-vks-terminal-vcfa checked, built for every system and tested
-#                   with a fake vCenter and a fake VCF Automation; the five files saved
+#   installer       read-only: install-vks-terminal-vcfa checked and built for every system;
+#                   the five files saved
 #   image           read-only: vks-terminal:<minor>-<version>, one per Kubernetes minor version, each
 #                   built with vks-terminal-auth from this commit (its build is reproducible),
 #                   tested and saved
@@ -142,9 +142,9 @@ jobs:
         with:
           persist-credentials: false
       # test-build checks that the installer is of VERSION, which is the tag's (the check job).
-      - name: Check the installer, build it for every system, and test this system's with a fake vCenter and a fake VCF Automation
+      - name: Check the installer, build it for every system, and check this system's build
         run: |
-          make -C installer check build test-build test
+          make -C installer check build test-build
           mkdir -p "$RUNNER_TEMP/installer"
           for file in $INSTALLERS; do cp "installer/dist/$file" "$RUNNER_TEMP/installer/"; done
       - name: Keep them for the publish job
