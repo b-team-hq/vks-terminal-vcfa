@@ -6,8 +6,8 @@
 # Removing the label, or this AddonInstall, takes the add-on off the cluster again.
 #
 # Only on a Supervisor without the VKS Terminal Supervisor Service, which turns the add-on on for
-# every cluster already: see ../README.md#one-way-per-supervisor. install-addon --per-namespace
-# --enable my-namespace creates this AddonInstall, after checking.
+# every cluster already: see ../README.md#one-way-per-supervisor. The installer's
+# addon --per-namespace --enable my-namespace creates this AddonInstall, after checking.
 apiVersion: addons.kubernetes.vmware.com/v1alpha1
 kind: AddonInstall
 metadata:

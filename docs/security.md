@@ -45,50 +45,57 @@ user a vSphere Namespace of their own.
 `assets/config.json` holds the CA certificate and, if given, VCF Automation's address for pods. The
 plugin's files are served only to signed-in users of the organizations it is published to.
 
-That CA is what toolbox pods trust VCF Automation by. [The installers](#the-installers) say where
+That CA is what toolbox pods trust VCF Automation by. [The installer](#the-installer) says where
 it comes from.
 
-## The installers
+## The installer
 
-`install-plugin` and `install-addon` sign in as administrators, with a VCF Automation provider API
-token and a vSphere password. Each reads its secret without echo, or from `VCFA_PROVIDER_TOKEN` or
-`VSPHERE_PASSWORD`, which it removes from its environment at once, and gives it to curl through a
-pipe: never on a command line or in a file. A session token from a reply reaches curl only if it
-has nothing but a token's characters. `install-addon` ends its vCenter session when it exits, and
-`install-plugin` the VCF Automation session it exchanged the provider API token for (an access
-token given in `VCFA_ACCESS_TOKEN` is the caller's, and left as it is). A kill that leaves no time
-to clean up (`kill -9`, a crash) leaves them to expire. The Supervisor has no documented way to end
-the session `install-addon` signs in to it with: that session expires on its own, after hours, so
-run the installers only on a machine you trust. Both ask before they change anything, and `--yes`
-answers those questions.
+`install-vks-terminal-vcfa` signs in as an administrator: `addon` with a vSphere password, and
+`plugin` with a VCF Automation provider API token. It reads the secret on the terminal, without
+showing it, or from `VSPHERE_PASSWORD` or `VCFA_PROVIDER_TOKEN`, which it removes from its
+environment at once. It makes its requests itself and starts no other program, so secrets and
+session tokens stay in its memory: never on a command line or in a file. `addon` ends its vCenter
+session when it ends, and `plugin` the VCF Automation session it exchanged the provider API token
+for (an access token given in `VCFA_ACCESS_TOKEN` is the caller's, and left as it is), however it
+ends, Ctrl-C included (a `kill -9` or a crash leaves them to expire). The Supervisor has no
+documented way to end the session `addon` signs in to it with: that session expires on its own,
+after hours, so run the installer only on a machine you trust.
 
-`install-plugin.ps1` and `install-addon.ps1`, for Windows, ask the same questions and make the same
-checks in PowerShell. They read the secret with `Read-Host -AsSecureString`, or from
-`VCFA_PROVIDER_TOKEN` or `VSPHERE_PASSWORD`, and make their requests with .NET in their own
-process, starting no other program, so secrets and session tokens stay in memory: never on a
-command line or in a file. Piped to `iex`, each runs in a script block of its own: a download cut
-short does not parse, so nothing runs, and it leaves no variables in your session. A secret you set
-in the environment is in that session, which is yours: set it only in a session you close, or let
-the installer ask. Their options are spelled `-Ca`, `-Yes` and so on.
+It asks its questions on the terminal, never on its standard input, and changes nothing until you
+answer yes to what it is about to do; `--yes` answers that for unattended runs. Where there is no
+terminal it asks nothing, and says what to pass instead. A secret you set in the environment is in
+your shell's session, which is yours: set it only in a session you close, or let the installer ask.
 
-With `--ca` (`-Ca`), a script trusts that CA only. Without it:
+It is one program for each system, built from [installer](../installer/README.md) with Go's
+standard library and nothing else. It is the same on macOS, Linux and Windows: the same options,
+questions and checks. It is not signed with an Apple or a Microsoft certificate; what says that a
+file is the release's is [below](#building-and-releasing).
 
-- `install-plugin` takes the root CA VCF Automation sends, which toolbox pods then trust too. If VCF
+It verifies every TLS connection, and downloads only over HTTPS, redirects included. It connects
+through the proxy that `HTTPS_PROXY` names, if one is set and `NO_PROXY` does not except the host;
+what it verifies is the same. With `--ca`, it trusts that CA only, and not the machine's CAs; for
+the Supervisor, `addon` then takes that CA or, if it does not sign the Supervisor's certificate,
+the CA in vCenter's own CA list that does, and names it before it signs in there. Without `--ca`:
+
+- `plugin` takes the root CA VCF Automation sends, which toolbox pods then trust too. If VCF
   Automation sends none and the machine trusts its certificate, that is taken for a public CA, and
-  pods get none.
-- `install-addon` trusts vCenter by the machine's CAs, or else by the root CA in vCenter's own CA
-  list (`/certs/download.zip`). It trusts the Supervisor by the CA in that list that signs it, read
-  once vCenter is trusted.
+  pods get none. Of a `--ca` file, only the certificates go into the plugin, which every user of
+  the portal can read: a file with a private key in it is refused.
+- `addon` trusts vCenter by the machine's CAs, or else by the root CA in vCenter's own CA list
+  (`/certs/download.zip`). It trusts the Supervisor by the CA in that list that signs it, read once
+  vCenter is trusted.
 
 A CA that a server offers for itself is used only after the administrator has seen its name and
 SHA-256 fingerprint and answered yes, which `--yes` does not answer. A machine between them and the
 server at that moment could offer its own CA, so that check is the administrator's: pass `--ca`
 where that matters.
 
-The Supervisor Service `install-addon` installs is not signed, so vCenter installs it only as
-unverified. What it applies on the Supervisor is the release's `supervisor-service.yaml`, checked
-against the release's `SHA256SUMS`: the catalog's registration and one AddonInstall, and no
-container images.
+The Supervisor Service `addon` installs is not signed, so vCenter installs it only as unverified.
+What it applies on the Supervisor is the release's `supervisor-service.yaml`: the catalog's
+registration and one AddonInstall, and no container images. The installer downloads it, like
+`addonrepository.yaml` and the plugin's zip, from its own release and checks it against that
+release's `SHA256SUMS`: both come from GitHub, so the check catches a damaged download, not a
+changed release. Trusting a release is trusting GitHub and whoever can publish to this repository.
 
 ## What runs in the pod
 
@@ -127,15 +134,18 @@ noble-security pockets, so every rebuild picks up Ubuntu's security fixes.
 ## Building and releasing
 
 - **Nothing that builds can publish.** A release (`.github/workflows/release.yml`) builds and tests
-  vks-terminal-auth, the toolbox images and the portal plugin in jobs with a read-only token that
-  log in to no registry: Go, aqua's CLIs and npm's packages run only there. Two publish jobs push
-  what those jobs saved, and run only podman, skopeo, jq, gh and the Carvel tools, each checked by
-  its SHA-256. The workflow grants nothing by default; each job names what it may do.
+  vks-terminal-auth, the toolbox images, the portal plugin and the installer in jobs with a
+  read-only token that log in to no registry: Go, aqua's CLIs and npm's packages run only there.
+  Two publish jobs push what those jobs saved, and run only podman, skopeo, jq, gh and the Carvel
+  tools, each checked by its SHA-256: they do not run the installer. The workflow grants nothing
+  by default; each job names what it may do.
 - **A build job can still change what it builds.** Its read-only token keeps a compromised
   dependency from publishing anything itself, not from altering the image or zip that the publish
   jobs then push: pinned and checksummed downloads are what guard that.
 - **npm runs no install scripts** (`portal/.npmrc`), and a release installs from
   `package-lock.json` without a cache.
+- **The installer builds offline** (`--network none`), in a Go image pinned by digest, from Go's
+  standard library alone, and to the same bytes each time: CI builds it twice and compares.
 - **A release can wait for a person.** Its first job runs in the GitHub environment `release`: with
   a required reviewer set there, nothing builds until they approve the run.
 - **GitHub Actions are pinned by commit**, and the Carvel tools by checksum.
@@ -143,6 +153,10 @@ noble-security pockets, so every rebuild picks up Ubuntu's security fixes.
   files, with GitHub's build provenance: `gh attestation verify oci://IMAGE@DIGEST --repo
   b-team-hq/vks-terminal-vcfa` (or `gh attestation verify FILE --repo …`) shows that this
   repository's release workflow published it.
+- **The installers are not signed** with an Apple or a Microsoft certificate, so macOS and Windows
+  do not vouch for them: the attestation above is what does, for example
+  `gh attestation verify install-vks-terminal-vcfa_Linux_x86_64 --repo b-team-hq/vks-terminal-vcfa`
+  on the file as downloaded.
 - **The add-on catalog is fetched by its tag `stable`.** VKS refuses changes to an
   AddonRepository in use, so a Supervisor's registration names the tag, not a digest. Whoever can
   push to the catalog's repository on ghcr.io can change what every Supervisor that uses it deploys
@@ -164,6 +178,8 @@ vulnerabilities that Ubuntu has patched.
   both.
 - **vks-terminal-auth** uses Go's standard library only; its archive carries Go's licence, for the
   statically linked standard library.
+- **The installer** uses Go's standard library only, and carries this project's licence and Go's:
+  `install-vks-terminal-vcfa --licenses` prints them.
 - **The plugin** bundles xterm.js and its fit, Unicode 11 and WebGL add-ons (MIT);
   `3rdpartylicenses.txt` in the zip lists every bundled package. Its menu icon,
   `assets/terminal.svg`, is Clarity's `terminal` icon (MIT; the notice is in the file). Angular and

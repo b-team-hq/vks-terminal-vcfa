@@ -7,32 +7,103 @@ VKS 3.7 and later accept next to their built-in one.
 
 ## One way per Supervisor
 
-[`install-addon`](install-addon) puts the add-on on a Supervisor one of two ways, never both:
+`install-vks-terminal-vcfa addon` (the installer of a release, downloaded as in the
+[quickstart](../README.md#quickstart); its source is in [installer](../installer/README.md)) puts
+the add-on on a Supervisor one of two ways, never both. Below, `addon` stands for that command:
 
 | Way | Clusters with the add-on |
 | --- | --- |
-| `install-addon` (the [quickstart](../README.md#quickstart)): the [VKS Terminal Supervisor Service](supervisor-service/) | Every VKS cluster, except one labelled `vks-terminal=disabled` |
-| `install-addon --per-namespace [--enable NS]...`: the catalog's registration, and an AddonInstall per vSphere Namespace | Clusters labelled `vks-terminal=enabled`, in a vSphere Namespace with an AddonInstall |
+| `addon` (the [quickstart](../README.md#quickstart)): the [VKS Terminal Supervisor Service](supervisor-service/) | Every VKS cluster, except one labelled `vks-terminal=disabled` |
+| `addon --per-namespace [--enable NS]...`: the catalog's registration, and an AddonInstall per vSphere Namespace | Clusters labelled `vks-terminal=enabled`, in a vSphere Namespace with an AddonInstall |
 
-With both, neither way controls a cluster's add-on, so `install-addon` refuses the second.
-`--status` shows which way a Supervisor has, and `--remove` takes it off. Installing by hand checks
-nothing: run `--status` first. `install-addon` needs a vSphere administrator, and bash, curl, jq,
-openssl and unzip; `--help` lists its options. On Windows,
-[`install-addon.ps1`](install-addon.ps1) does the same in PowerShell 5.1 or 7, with the options
-spelled `-Status`, `-PerNamespace`, `-Enable NS` and so on.
+With both, neither way controls a cluster's add-on, so `addon` refuses the second.
+`--status` shows which way a Supervisor has, with everything the add-on has there, and `--remove`
+takes it off: see [Status and remove](#status-and-remove). Installing by hand checks
+nothing: run `--status` first. `addon` needs a vSphere administrator, and nothing installed beside
+it, on macOS, Linux or Windows; `--help` lists its options, which are the same on every system.
 
-The Supervisor Service is not signed, so vCenter installs it as unverified, once the script has
-asked. Every cluster runs the service's version: a later release's `install-addon` upgrades the
-service, and every cluster moves.
+An install is for one Supervisor. It ends once every cluster the add-on is for has it Ready, ten
+minutes at most, and shows what `--status` shows. It fails, with the add-on installed, if
+something an install makes is not there or cannot be read: a cluster that cannot get the add-on,
+such as one whose Kubernetes is older than the release supports, is such a failure, and the run
+names it. A cluster that is still being made counts too: the install waits for it, and fails if it
+has no add-on after the ten minutes. Run `addon --status` once the cluster is there.
+
+The Supervisor Service is not signed, so vCenter installs it as unverified, once the installer has
+asked. Every cluster runs the service's version: a later release's `addon` upgrades the service,
+and every cluster moves.
 
 For your own registry, [release](#release-it-by-hand) to it. Then `make supervisor` with the same
-`DOMAIN` and `PULL` makes both ways' files in `dist`, and `install-addon --files dist` uses them.
+`DOMAIN` and `PULL` makes both ways' files in `dist`, and `addon --files dist` uses them.
+
+## Status and remove
+
+`addon --status` changes nothing. It writes to standard output, for each Supervisor:
+
+| What | Where it is |
+| --- | --- |
+| The Supervisor Service and its versions | vCenter's list of Supervisor Services, and the Supervisor |
+| The add-on's registration: its AddonRepository, AddonRepositoryInstall and AddonInstalls | The service's vSphere Namespace (`svc-vks-terminal-...`), or `vmware-system-vks-public` and each vSphere Namespace that was enabled |
+| Each cluster the add-on is for, or that has something of it: its label, its ClusterAddon with the release, its AddonConfig, and the settings ConfigMap the page reads | The cluster's vSphere Namespace |
+| Users' toolboxes: their pods and ConfigMaps | The clusters' vSphere Namespaces |
+| VKS's own objects for the catalog, vCenter's own for the service, and the Supervisor's for the images that toolboxes pulled | `vmware-system-vks-public`, `vmware-system-supervisor-services`, the vSphere Namespaces |
+
+It does not read inside a cluster, where the add-on's package makes the role bindings for
+[groups](#give-groups-rights-in-a-cluster): VKS takes those out before it deletes a cluster's
+ClusterAddon, so a ClusterAddon that is gone stands for them. What the Supervisor does not let the
+administrator read, the list says. The portal plugin is the other half:
+`install-vks-terminal-vcfa plugin --status`.
+
+`addon --remove` is for one Supervisor. It first reads everything above. If it cannot read
+something it decides by, such as users' toolboxes or the clusters' add-ons, it stops there and
+changes nothing: what it cannot read may be there. Then it asks once, naming the Supervisor and
+its vCenter, how many clusters and toolboxes it is about, and what is lost: **every user's running
+toolbox work stops, the files in their toolboxes are deleted for good, and each cluster's settings
+for the add-on go, custom group bindings included.** Back up what is needed first. On a yes, it:
+
+1. deletes users' toolbox pods, so that the tokens in them go first;
+2. takes the way off the Supervisor: it uninstalls the Supervisor Service, or deletes the
+   AddonInstalls and the registration;
+3. waits until VKS has taken the add-on off every cluster, five minutes at most. That deletes each
+   cluster's AddonConfig with it, so **a cluster's own settings, such as its group bindings, do not
+   come back with a later install**: keep a copy of an AddonConfig you changed
+   (`kubectl get addonconfig my-cluster-vks-terminal -n my-namespace -o yaml`);
+4. deletes what VKS leaves: every user's toolbox ConfigMap, any pod made meanwhile, and an
+   AddonConfig or settings ConfigMap that did not go with its cluster's add-on. A cluster that has
+   its ClusterAddon still keeps both, and the run names it as left;
+5. waits until the Supervisor has deleted the service's vSphere Namespace, and deletes the service
+   from vCenter, unless another Supervisor has it or `--keep-service` was given;
+6. reads everything again. If anything of VKS Terminal's own is left, it names it, with the reason,
+   and fails: run it again once the cause is fixed.
+
+It deletes only what it can show is the add-on's, and only the object it read:
+
+- A toolbox is what the page makes: a pod or ConfigMap named `CLUSTER-toolbox-USER` with the
+  add-on's labels for that name and cluster, and the user the page writes on it. A cluster's
+  settings ConfigMap is the add-on's if it holds the add-on's version and image repository, and an
+  AddonConfig if it is for the add-on's definition, or has the add-on's label, for that cluster.
+- Anything else that has the add-on's label or such a name is shown apart, as "not shown to be VKS
+  Terminal's", by `--status` and `--remove`, and is left: it is not counted as the add-on's, and is
+  no failure.
+- A catalog (AddonRepository) that offers the add-on beside other packages is its owner's: it and
+  its AddonRepositoryInstall are shown and left, the question says so, and an install does not
+  register the add-on a second time beside it.
+- Every delete names the object's ID, so one that was deleted and made again under the same name
+  since the run read it is left, and said. A delete is sent once; the wait for it only reads.
+
+VKS's, vCenter's and the Supervisor's own objects are theirs to delete, and VKS does so within
+minutes: the run shows them, and does not count them as left. With both ways on a Supervisor,
+`--remove` asks about each, and users' toolboxes stay while one way does. With several Supervisors
+and no `--supervisor`, it takes the one that has the add-on, and asks which if more than one does;
+Enter there names none, and ends the run. With nothing installed it checks all the same, which
+finds what a remove that was cut short left: it asks before it deletes that, and what it finds
+only after it asked, or without having asked, it names and leaves for the next run.
 
 ## Turn it on for a cluster
 
 With the per-vSphere-Namespace way:
 
-1. Once per vSphere Namespace, unless `install-addon --enable` added it, set the vSphere Namespace
+1. Once per vSphere Namespace, unless `addon --enable` added it, set the vSphere Namespace
    in [`vsphere-namespace/addoninstall.yaml`](vsphere-namespace/addoninstall.yaml) and apply it.
 2. Label the cluster. Its ClusterAddon `my-cluster-vks-terminal` turns Ready, and the VKS Terminal
    page offers a terminal. `--overwrite` lets the label change a cluster that was labelled

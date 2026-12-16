@@ -101,7 +101,7 @@ export function kubernetesMinor(version: string): string {
 
 /**
  * The repository an image is pulled from: as given, or, with a private registry that holds a copy
- * of the release (install-plugin --registry), the same path on that registry instead of ghcr.io and
+ * of the release (the installer's --registry), the same path on that registry instead of ghcr.io and
  * its owner: ghcr.io/b-team-hq/vks-terminal/vks-terminal becomes
  * registry.example.com/vks-terminal/vks-terminal. A digest is the same on either.
  */

@@ -1,6 +1,6 @@
 // zip.mjs: after `ng build` (npm run build), makes dist/vks-terminal-<version>.zip, the plugin as
 // VCF Automation takes it: what the build wrote to dist/vks-terminal except the unused index page,
-// and the repository's LICENSE and NOTICE. The zip holds no environment settings: install-plugin adds them
+// and the repository's LICENSE and NOTICE. The zip holds no environment settings: the installer adds them
 // (assets/config.json), and the toolbox image comes from each cluster's vks-terminal add-on.
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
