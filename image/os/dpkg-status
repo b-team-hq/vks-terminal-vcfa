@@ -1,13 +1,17 @@
 #!/bin/bash
-# dpkg-status ROOTFS: makes the Ubuntu packages in a chiselled root filesystem visible to
+# dpkg-status ROOTFS [CACHE]: makes the Ubuntu packages in a chiselled root filesystem visible to
 # vulnerability scanners. Chisel records what it cut in its own manifest
 # (/var/lib/chisel/manifest.wall), which common scanners do not read yet. They do read the dpkg
 # database that Google's distroless images carry, which this writes from the manifest:
 #   /var/lib/dpkg/status.d/PACKAGE          the package's record
 #   /var/lib/dpkg/status.d/PACKAGE.md5sums  the files it put in the root filesystem
-# Runs in the image build's os stage, which has apt, jq and zstd; the image itself has no dpkg.
+# The control fields come from the archive indexes Chisel read for the cut, in Chisel's cache
+# (CACHE, by default Chisel's own: ~/.cache/chisel), so they are of the same archive state as the
+# packages, by construction. Runs in the image build's os stage, with jq and zstd on the PATH; the
+# image itself has no dpkg, and the build has no apt.
 set -euo pipefail
 root=$1
+cache=${2:-${XDG_CACHE_HOME:-$HOME/.cache}/chisel}
 manifest=$root/var/lib/chisel/manifest.wall
 out=$root/var/lib/dpkg/status.d
 
@@ -18,36 +22,39 @@ main() {
   write_file_lists
 }
 
-# One record per package, with its control fields from apt's index of the same archive (notably
-# Source, which Ubuntu's security data is keyed on). One apt-cache call answers for every package:
-# the Ubuntu image keeps no apt cache, so each call reads the whole index again.
+# One record per package, with its control fields from the archive's index (notably Source, which
+# Ubuntu's security data is keyed on).
 write_records() {
-  local name version arch n=0 bare=0 work wanted=()
+  local name version arch n=0 bare=0 work want indexes=() file
   work=$(mktemp -d)
   zstd -dc "$manifest" | jq -r 'select(.kind == "package") | [.name, .version, .arch] | @tsv' > "$work/packages"
-  mapfile -t wanted < <(awk -F'\t' '{print $1 "=" $2}' "$work/packages")
-  # apt-cache leaves out a package it does not know, and may fail for it: the others' stanzas count.
-  if [ "${#wanted[@]}" -gt 0 ]; then
-    apt-cache show "${wanted[@]}" > "$work/shown" 2>/dev/null || true
-  fi
-  # Each package's first stanza, in a file of its own: stanzas/NAME=VERSION.
+  want=" $(awk -F'\t' '{printf "%s=%s ", $1, $2}' "$work/packages")"
+  # Chisel keeps each file it fetched under its digest: the indexes are the ones that are Packages
+  # files (the others are InRelease files and packages).
+  for file in "$cache"/sha256/*; do
+    [ "$(head -c 9 "$file")" != "Package: " ] || indexes+=("$file")
+  done
+  [ "${#indexes[@]}" -gt 0 ] || { echo "dpkg-status: no archive index in $cache" >&2; exit 1; }
+  # Each wanted package's first stanza, in a file of its own: stanzas/NAME=VERSION.
   mkdir "$work/stanzas"
-  [ ! -s "$work/shown" ] || awk -v dir="$work/stanzas" 'BEGIN {RS = ""} {
+  awk -v dir="$work/stanzas" -v want="$want" 'BEGIN {RS = ""} {
       name = version = ""
       lines = split($0, line, "\n")
       for (i = 1; i <= lines; i++) {
         if (line[i] ~ /^Package: /) name = substr(line[i], 10)
         if (line[i] ~ /^Version: /) version = substr(line[i], 10)
       }
-      file = dir "/" name "=" version
-      if (name != "" && !(file in seen)) { seen[file] = 1; print > file; close(file) }
-    }' "$work/shown"
+      key = name "=" version
+      if (name == "" || !index(want, " " key " ")) next
+      file = dir "/" key
+      if (!(file in seen)) { seen[file] = 1; print > file; close(file) }
+    }' "${indexes[@]}"
   while IFS=$'\t' read -r name version arch; do
     if [ -s "$work/stanzas/$name=$version" ]; then
       control_fields < "$work/stanzas/$name=$version" > "$out/$name"
     else
-      # Not in apt's index (should not happen: both read the same archive); the record still names
-      # the package and its exact version.
+      # Not in the indexes (should not happen: Chisel cut it from them); the record still names the
+      # package and its exact version.
       printf 'Package: %s\nStatus: install ok installed\nArchitecture: %s\nVersion: %s\n' \
         "$name" "$arch" "$version" > "$out/$name"
       bare=$((bare + 1))
@@ -55,7 +62,7 @@ write_records() {
     n=$((n + 1))
   done < "$work/packages"
   rm -rf "$work"
-  echo "dpkg-status: $n package records ($bare without apt's control fields)"
+  echo "dpkg-status: $n package records ($bare without control fields from the archive)"
 }
 
 # The fields of an apt stanza that a package record keeps: Package, the Status that marks it
