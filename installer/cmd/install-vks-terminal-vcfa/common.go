@@ -19,6 +19,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/b-team-hq/vks-terminal-vcfa/installer/internal/console"
@@ -171,7 +172,7 @@ func refusal(body []byte) string {
 
 // refusalMessage is the first there is of an answer's messages[0].default_message (vCenter),
 // message (a Supervisor, VCF Automation), error_description, error_type and error. ok is false
-// for an answer of another shape.
+// for an answer of another shape, which is then shown as it came.
 func refusalMessage(value any) (message string, ok bool) {
 	if value == nil {
 		return "", true
@@ -206,6 +207,14 @@ func refusalMessage(value any) (message string, ok bool) {
 			return candidate, true
 		default:
 			return string(compact(candidate)), true
+		}
+	}
+	// An object that says none of that, and holds something else, is shown as it came.
+	for key := range object {
+		switch key {
+		case "messages", "message", "error_description", "error_type", "error":
+		default:
+			return "", false
 		}
 	}
 	return "", true
@@ -308,4 +317,23 @@ func (t *tool) fetch(ctx context.Context, name string) ([]byte, error) {
 	t.con.Info("Downloading %s from VKS Terminal %s's GitHub release", name, version)
 	source := release.Source{URL: releases, Product: "VKS Terminal", Client: release.Client(t.dialer), Wait: t.wait}
 	return source.Fetch(ctx, version, name)
+}
+
+// left is what a run that stops now leaves undone. Whatever ends the run reads it, a signal too,
+// while the run may be setting it: so it is locked.
+type left struct {
+	mu   sync.Mutex
+	text string
+}
+
+func (l *left) set(text string) {
+	l.mu.Lock()
+	l.text = text
+	l.mu.Unlock()
+}
+
+func (l *left) get() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text
 }

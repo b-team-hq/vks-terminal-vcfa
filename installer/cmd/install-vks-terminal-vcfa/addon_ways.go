@@ -90,7 +90,7 @@ func (a *addon) everyCluster(ctx context.Context, s supervisor) error {
 	// How an install ends, also one that found the version there already: with the check of what
 	// is there, and then the line that says what the Supervisor has, which is what was asked for.
 	end := func() error {
-		a.unfinished = ""
+		a.unfinished.set("")
 		if err := a.checkInstall(ctx, s, svc, ver); err != nil {
 			return err
 		}
@@ -131,7 +131,7 @@ func (a *addon) everyCluster(ctx context.Context, s supervisor) error {
 	if err := a.catalog(ctx, svc, ver, pending); err != nil {
 		return err
 	}
-	a.unfinished = pending
+	a.unfinished.set(pending)
 	on := "/supervisors/" + s.id + "/supervisor-services"
 	if cur != "" {
 		a.con.Info("Upgrading the service on the Supervisor to %s", ver)
@@ -279,7 +279,7 @@ func (a *addon) catalog(ctx context.Context, svc, ver, pending string) error {
 		return err
 	} else if !has {
 		a.con.Info("Adding the service to vCenter, version %s", ver)
-		a.unfinished = pending
+		a.unfinished.set(pending)
 		a.refusing("vCenter refused the service")
 		if _, rc := a.vcapi(ctx, http.MethodPost, "/supervisor-services", []byte(fmt.Sprintf(`{"carvel_spec":{"version_spec":{"content":%s}}}`, content)), false); rc != 0 {
 			return errSaid
@@ -294,7 +294,7 @@ func (a *addon) catalog(ctx context.Context, svc, ver, pending string) error {
 		return err
 	} else if !has {
 		a.con.Info("Adding version %s of the service to vCenter", ver)
-		a.unfinished = pending
+		a.unfinished.set(pending)
 		a.refusing("vCenter refused the version")
 		if _, rc := a.vcapi(ctx, http.MethodPost, path+"/versions", []byte(fmt.Sprintf(`{"carvel_spec":{"content":%s}}`, content)), false); rc != 0 {
 			return errSaid
@@ -315,7 +315,7 @@ func (a *addon) active(ctx context.Context, path, what, pending string) error {
 		return nil
 	}
 	a.con.Info("Activating %s in vCenter, where it is deactivated", what)
-	a.unfinished = pending
+	a.unfinished.set(pending)
 	a.refusing("vCenter refused to activate " + what)
 	if _, rc := a.vcapi(ctx, http.MethodPatch, path+"?action=activate", nil, false); rc != 0 {
 		return errSaid
@@ -330,12 +330,28 @@ func (a *addon) configured(ctx context.Context, path string) (state, notes strin
 	a.refusing("reading the service on the Supervisor from vCenter")
 	body, _ := a.vcapi(ctx, http.MethodGet, path, nil, true)
 	value, _ := doc.Parse(body)
-	state = doc.Text(doc.At(value, "config_status"))
-	var messages []string
-	for _, message := range doc.List(doc.At(value, "messages")) {
-		messages = append(messages, doc.Text(doc.At(message, "default_message")))
+	return doc.Text(doc.At(value, "config_status")), serviceMessages(value)
+}
+
+// serviceMessages is what vCenter says about a service on a Supervisor, in one line: the text of
+// each of its messages ({"severity": ..., "details": {"default_message": ...}}), or the messages as
+// they came if they are not of that shape.
+func serviceMessages(service any) string {
+	messages := doc.List(doc.At(service, "messages"))
+	var texts []string
+	for _, message := range messages {
+		text := doc.Text(doc.At(message, "details", "default_message"))
+		if text == "" {
+			text = doc.Text(doc.At(message, "default_message"))
+		}
+		if text != "" {
+			texts = append(texts, text)
+		}
 	}
-	return state, strings.Join(messages, "; ")
+	if len(texts) == 0 && len(messages) > 0 {
+		return string(compact(messages))
+	}
+	return strings.Join(texts, "; ")
 }
 
 // older is whether version a comes before version b, by semantic versioning (1.2.3-rc.1 < 1.2.3).
@@ -474,7 +490,7 @@ func (a *addon) perNamespace(ctx context.Context, s supervisor) error {
 	}
 	// How an install ends, also one that found everything there already: see everyCluster.
 	end := func() error {
-		a.unfinished = ""
+		a.unfinished.set("")
 		if err := a.checkInstall(ctx, s, "", ""); err != nil {
 			return err
 		}
@@ -557,7 +573,7 @@ func (a *addon) perNamespace(ctx context.Context, s supervisor) error {
 			continue
 		}
 		a.con.Info("Registering the add-on: %s %s in %s", d.kind, d.name, public)
-		a.unfinished = pending
+		a.unfinished.set(pending)
 		a.refusing("the Supervisor refused " + d.kind + " " + d.name)
 		if _, rc := a.svapi(ctx, http.MethodPost, at, []byte(d.text), "application/yaml", false); rc != 0 {
 			return errSaid
@@ -574,7 +590,7 @@ func (a *addon) perNamespace(ctx context.Context, s supervisor) error {
 		}
 		a.con.Info("Waiting until VKS lists %s (it reads the catalog within minutes)", what)
 		if listed, _ := a.poll(ctx, 60, 10*time.Second, func() (bool, error) { return a.listed(ctx, release), nil }); !listed {
-			a.unfinished = "" // what follows says it
+			a.unfinished.set("") // what follows says it
 			return fmt.Errorf("VKS lists no %s after 10 minutes. The registration is in place, without AddonInstalls: run this again later.", none)
 		}
 		a.con.Note("listed")
@@ -583,7 +599,7 @@ func (a *addon) perNamespace(ctx context.Context, s supervisor) error {
 		// The same AddonInstall as vsphere-namespace/addoninstall.yaml.
 		a.con.Info("Turning the add-on on in vSphere Namespace %s, for its clusters labelled vks-terminal=enabled", ns)
 		body := fmt.Sprintf(addonInstall, compact(ns))
-		a.unfinished = pending
+		a.unfinished.set(pending)
 		a.refusing("the Supervisor refused the AddonInstall in " + ns)
 		if _, rc := a.svapi(ctx, http.MethodPost, addons+"/namespaces/"+ns+"/addoninstalls", []byte(body), "", false); rc != 0 {
 			return errSaid
@@ -755,7 +771,7 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 	}
 	// What a run that stops from here on leaves, from its first change.
 	if removeService || removeRegistration || deleting {
-		a.unfinished = fmt.Sprintf("%s is not all removed from Supervisor %s yet", product, s.name)
+		a.unfinished.set(fmt.Sprintf("%s is not all removed from Supervisor %s yet", product, s.name))
 	}
 
 	// With neither way left, users' toolboxes go: their pods first, so that the tokens in them do
@@ -778,7 +794,7 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 		}
 	}
 	if hadService && !removeService {
-		a.unfinished = ""
+		a.unfinished.set("")
 		a.con.Info("Supervisor %s keeps the service, and users' toolboxes with it", s.name)
 		return nil
 	}
@@ -807,7 +823,7 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 		if err != nil {
 			return err
 		}
-		a.unfinished = ""
+		a.unfinished.set("")
 		a.con.Info("Supervisor %s keeps the per-vSphere-Namespace way, and users' toolboxes with it", s.name)
 		if len(stays) > 0 {
 			return fmt.Errorf("vCenter did not delete the service %s (above): nothing more changed", strings.Join(stays, ", "))
@@ -951,7 +967,7 @@ func (a *addon) remove(ctx context.Context, s supervisor) error {
 		a.con.Note("Could not be read (not VKS Terminal's own): %s", line)
 	}
 	a.con.Note("Not read: what the add-on made inside each cluster. VKS takes it out of a cluster before it deletes the cluster's ClusterAddon.")
-	a.unfinished = "" // what is left is said here, and what to run
+	a.unfinished.set("") // what is left is said here, and what to run
 	if len(remains) > 0 {
 		a.con.Info("Not everything is removed. Left:")
 		for _, line := range remains {
@@ -1072,7 +1088,7 @@ func (a *addon) removeRegistration(ctx context.Context) error {
 			return err
 		}
 		if !gone {
-			a.unfinished = "" // what follows says it
+			a.unfinished.set("") // what follows says it
 			return fmt.Errorf("AddonRepositoryInstall %s is still there after 5 minutes: run --remove again later", ari)
 		}
 	}

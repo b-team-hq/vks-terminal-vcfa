@@ -178,7 +178,7 @@ type addon struct {
 	found struct{ repos, aris, installs []any }
 
 	named      map[string]bool // the Supervisors this run has said it reached, by ID
-	unfinished string          // what a run that stops now leaves, once it has changed something
+	unfinished left            // what a run that stops now leaves, once it has changed something
 }
 
 // supervisor is a Supervisor of vCenter's.
@@ -256,8 +256,8 @@ func (a *addon) end(failed bool) {
 		call(ctx, a.vc, http.MethodDelete, "https://"+a.o.vcenter+"/api/session", map[string]string{"vmware-api-session-id": a.session}, nil)
 		a.session = ""
 	}
-	if failed && a.unfinished != "" {
-		fmt.Fprintf(a.stderr, "%s: %s: run this again\n", me, a.unfinished)
+	if left := a.unfinished.get(); failed && left != "" {
+		fmt.Fprintf(a.stderr, "%s: %s: run this again\n", me, left)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/b-team-hq/vks-terminal-vcfa/installer/internal/console"
+	"github.com/b-team-hq/vks-terminal-vcfa/installer/internal/doc"
 )
 
 // The tests run with no terminal, wherever they are run from: nothing they do may wait for an
@@ -159,7 +160,11 @@ func TestRefusal(t *testing.T) {
 		{`{"error_description":"Invalid refresh token","error":"invalid_grant"}`, "Invalid refresh token"},
 		{`{"error_type":"UNAUTHENTICATED"}`, "UNAUTHENTICATED"},
 		{`{"error":"invalid_grant"}`, "invalid_grant"},
-		{`{"other":"field"}`, ""},
+		// An object that says none of those is shown as it came, so that what it does say is not lost.
+		{`{"other":"field"}`, `{"other":"field"}`},
+		{`{"value":{"messages":[{"default_message":"older API"}]}}`, `{"value":{"messages":[{"default_message":"older API"}]}}`},
+		{`{}`, ""},
+		{`{"error_type":null,"messages":[]}`, ""},
 		{`null`, ""},
 		{``, ""},
 		{`"a string"`, `"a string"`},
@@ -185,6 +190,39 @@ func TestRefusal(t *testing.T) {
 		if got := refusal([]byte(c.body)); got != c.want {
 			t.Errorf("refusal(%q) = %q, want %q", c.body, got, c.want)
 		}
+	}
+}
+
+func TestServiceMessages(t *testing.T) {
+	for answer, want := range map[string]string{
+		`{"config_status":"CONFIGURED"}`:               "",
+		`{"config_status":"CONFIGURED","messages":[]}`: "",
+		// As vCenter gives them.
+		`{"messages":[{"severity":"ERROR","details":{"id":"a.b","default_message":"The package could not be reconciled.","args":[]}}]}`:      "The package could not be reconciled.",
+		`{"messages":[{"severity":"WARNING","details":{"default_message":"one"}},{"severity":"ERROR","details":{"default_message":"two"}}]}`: "one; two",
+		// Without the severity around them, and in a shape this does not know: nothing is lost.
+		`{"messages":[{"default_message":"plain"}]}`:  "plain",
+		`{"messages":[{"severity":"ERROR"},"words"]}`: `[{"severity":"ERROR"},"words"]`,
+	} {
+		value, ok := doc.Parse([]byte(answer))
+		if got := serviceMessages(value); !ok || got != want {
+			t.Errorf("serviceMessages of %s = %q, want %q", answer, got, want)
+		}
+	}
+}
+
+func TestLeft(t *testing.T) {
+	var l left
+	if got := l.get(); got != "" {
+		t.Errorf("a run that has changed nothing leaves %q", got)
+	}
+	l.set("the add-on is not installed yet")
+	if got := l.get(); got != "the add-on is not installed yet" {
+		t.Errorf("left %q", got)
+	}
+	l.set("")
+	if got := l.get(); got != "" {
+		t.Errorf("once the run says it itself, it leaves %q", got)
 	}
 }
 

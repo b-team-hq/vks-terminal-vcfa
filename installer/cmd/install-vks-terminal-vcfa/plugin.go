@@ -165,7 +165,7 @@ type plugin struct {
 	zip      []byte
 	manifest map[string]any
 
-	unfinished string // what a run stopped now leaves undone
+	unfinished left // what a run stopped now leaves undone
 }
 
 // run does what was asked.
@@ -199,8 +199,8 @@ func (p *plugin) end(failed bool) {
 			map[string]string{"Accept": vcfaAPI, "Authorization": "Bearer " + p.bearer}, nil)
 		p.ownSession = false
 	}
-	if failed && p.unfinished != "" {
-		fmt.Fprintf(p.stderr, "%s: %s: run this again\n", me, p.unfinished)
+	if left := p.unfinished.get(); failed && left != "" {
+		fmt.Fprintf(p.stderr, "%s: %s: run this again\n", me, left)
 	}
 }
 
@@ -737,7 +737,7 @@ func (p *plugin) change(ctx context.Context) error {
 	}
 
 	// Register, upload and publish the prepared plugin.
-	p.unfinished = name + " is not installed now"
+	p.unfinished.set(name + " is not installed now")
 	p.con.Info("Registering %s %s in VCF Automation", name, newVersion)
 	p.refusing("VCF Automation refused the registration")
 	if body, rc = p.api(ctx, http.MethodPost, "/cloudapi/extensions/ui", registration(p.manifest)); rc != 0 {
@@ -788,7 +788,7 @@ func (p *plugin) change(ctx context.Context) error {
 		return fmt.Errorf("VCF Automation did not accept the plugin (its status after 2 minutes: %s)", status)
 	}
 	p.con.Note("ready")
-	p.unfinished = name + " is installed, and not published"
+	p.unfinished.set(name + " is installed, and not published")
 	p.con.Info("Publishing %s to %s", name, who)
 	p.refusing("VCF Automation refused to publish the plugin")
 	if p.o.allOrgs {
@@ -799,7 +799,7 @@ func (p *plugin) change(ctx context.Context) error {
 	if rc != 0 {
 		return errSaid
 	}
-	p.unfinished = ""
+	p.unfinished.set("")
 	if err := p.checkInstall(ctx, id, newVersion); err != nil {
 		return err
 	}
