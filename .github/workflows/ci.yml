@@ -270,7 +270,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Each of the other builds, run on the system it is for.
+  # Each of the other builds, run on the system it is for, but the one for macOS on Apple silicon:
+  # GitHub has too few of those runners, and a pull request waited for one. The README says that
+  # build is untested.
   installer-systems:
     name: installer (${{ matrix.system }})
     needs: installer
@@ -279,7 +281,6 @@ jobs:
       matrix:
         include:
           - {system: Linux on Arm, runner: ubuntu-24.04-arm, file: install-vks-terminal-vcfa_Linux_aarch64}
-          - {system: macOS on Apple silicon, runner: macos-26, file: install-vks-terminal-vcfa_Darwin_arm64}
           - {system: macOS on Intel, runner: macos-26-intel, file: install-vks-terminal-vcfa_Darwin_x86_64}
           - {system: Windows, runner: windows-2025, file: install-vks-terminal-vcfa_Windows_x86_64.exe}
     runs-on: ${{ matrix.runner }}

@@ -91,7 +91,8 @@ as the add-on's, and of the plugin's checks (`review_test.go`) write each reply 
 
 `make test-build` runs this machine's build as far as it goes without a vCenter: its version and
 the licences in it. CI does the same with the build of each system, on that system, and asks each
-for its help.
+for its help, except the build for macOS on Apple silicon (`Darwin_arm64`). That one is untested: CI
+builds it but does not run it, because GitHub has too few of those runners.
 
 A whole install, status or remove needs a vCenter with a Supervisor and VKS, and a VCF Automation
 for the plugin. The repository has no stand-in for them, so nothing here or in CI runs one: try a

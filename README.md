@@ -70,7 +70,8 @@ Needs VCF 9.1.2 or later with VKS 3.7 or later, and a Supervisor and clusters th
 Each command asks for what it needs, and asks before it changes anything. To leave a cluster out,
 label it `vks-terminal=disabled`. The installer is one file, with nothing to install first: for
 macOS 13 or later, Linux, and Windows 10 or Windows Server 2019 or later, with one for x86-64 and
-one for Arm on macOS and on Linux, and one for x86-64 on Windows. Its source is in
+one for Arm on macOS and on Linux, and one for x86-64 on Windows. The build for macOS on Arm (Apple
+silicon) is untested: CI builds it but does not run it. The installer's source is in
 [installer](installer/README.md).
 
 > **One way per Supervisor.** Use the quickstart or the
