@@ -110,8 +110,9 @@ class Installer:
         cls.addClassCleanup(shutil.rmtree, cls.folder, True)
         make_certificate(cls.folder)
         (cls.folder / "files").mkdir()
-        (cls.folder / "files" / "supervisor-service.yaml").write_text(SERVICE_FILE)
-        (cls.folder / "files" / "addonrepository.yaml").write_text(REPOSITORY_FILE)
+        # As the release has them, on every system: write_text would give them Windows' line ends there.
+        (cls.folder / "files" / "supervisor-service.yaml").write_bytes(SERVICE_FILE.encode())
+        (cls.folder / "files" / "addonrepository.yaml").write_bytes(REPOSITORY_FILE.encode())
         with zipfile.ZipFile(cls.folder / "plugin.zip", "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("manifest.json", json.dumps(MANIFEST))
             z.writestr("bundle.js", "// the page\n" * 100)
@@ -460,7 +461,7 @@ class Addon(Installer, unittest.TestCase):
             with self.subTest(registry=registry):
                 self.assertRun(self.run_installer("every_cluster", registry=registry), 1, "must look like registry.example.com[:port][/path], in lower case")
         (self.folder / "other").mkdir(exist_ok=True)
-        (self.folder / "other" / "supervisor-service.yaml").write_text(SERVICE_FILE.replace("ghcr.io/", "registry.example.com/"))
+        (self.folder / "other" / "supervisor-service.yaml").write_bytes(SERVICE_FILE.replace("ghcr.io/", "registry.example.com/").encode())
         self.assertRun(self.run_installer("every_cluster", registry=mirror, files=str(self.folder / "other")), 1,
                        f"supervisor-service.yaml names no add-on catalog to fetch from {mirror}")
         self.assertRun(self.run_installer("every_cluster", files=str(self.folder / "none")), 1, "cannot read")
@@ -674,6 +675,14 @@ class Plugin(Installer, unittest.TestCase):
         self.assertEqual(sorted(names), ["assets/config.json", "assets/logo.svg", "bundle.js", "manifest.json"])
         self.assertEqual(self.fake.sessions, ["POST /oauth/provider/token", "DELETE /cloudapi/1.0.0/sessions/current"])
         self.assertEqual(self.fake.exchanged, PROVIDER_TOKEN)
+
+    def test_a_ca_file_from_windows(self):
+        """The CA goes into the plugin with plain line ends, whatever the file has."""
+        windows = self.folder / "ca-windows.pem"
+        windows.write_bytes(self.ca().replace("\n", "\r\n").encode())
+        self.assertRun(self.install(org=["acme"], ca=str(windows)), 0, f"Installed VKS Terminal {VERSION}")
+        settings, _ = self.fake.settings()
+        self.assertEqual(settings, {"ca": self.ca().strip()})
 
     def test_install_for_every_organization(self):
         self.assertRun(self.install("all_orgs", pod_vcfa="https://vcfa.internal.example.com", registry="mirror.example.com:5443/vks/"), 0,

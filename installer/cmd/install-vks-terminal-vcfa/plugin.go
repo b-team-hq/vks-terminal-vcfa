@@ -239,8 +239,10 @@ func (p *plugin) check() error {
 		if o.cas, err = certificates(o.ca); err != nil {
 			return err
 		}
+		// The CA goes to toolbox pods as it is in the file, but for the line ends of a file written on
+		// Windows: the plugin is the same from every system.
 		text, _ := os.ReadFile(o.ca)
-		o.caText = strings.TrimRight(string(text), "\n")
+		o.caText = strings.TrimRight(strings.ReplaceAll(string(text), "\r\n", "\n"), "\n")
 	}
 	if o.registry != "" && !registryName.MatchString(o.registry) {
 		return errors.New("--registry must look like registry.example.com[:port][/path], in lower case")
