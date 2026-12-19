@@ -98,6 +98,11 @@ becomes `REGISTRY/<path>`, and a digest stays as it is:
 `addon` writes the catalog's address into what it installs; `plugin` writes the registry into the
 plugin's `assets/config.json`, and the page rewrites the toolbox image's repository with it.
 
+A toolbox image of your own (`plugin --toolbox-image`, see
+[portal/README.md](../portal/README.md)) is the exception: it is pulled exactly as you named it,
+and `--registry` does not move it. Copy it to a registry the Supervisor can reach yourself, and
+name it there.
+
 ## Upgrade
 
 Repeat steps 1 to 4 for the new release. Step 3 moves `catalog:stable` to the new catalog, which the

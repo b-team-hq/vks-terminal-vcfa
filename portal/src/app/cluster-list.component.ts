@@ -1,6 +1,6 @@
 import { Component, OnInit, inject, output, signal } from '@angular/core';
 import type { ClusterAddonObject, PodObject } from './kubernetes-objects';
-import type { PluginSettings } from './plugin-settings';
+import type { ImageSettings, PluginSettings } from './plugin-settings';
 import {
   TOOLBOX_SELECTOR,
   podState,
@@ -244,7 +244,7 @@ export class ClusterListComponent implements OnInit {
     }
     const image = row.addon
       ? settings
-        ? imageText(row.addon, cluster, settings.registry)
+        ? imageText(row.addon, cluster, settings)
         : "Toolbox image unknown: the plugin's settings could not be read."
       : '';
     row.addonCell = addonCell(cluster.name, row, clusterAddon, image);
@@ -255,7 +255,7 @@ export class ClusterListComponent implements OnInit {
       row.addon &&
       settings
     ) {
-      const why = toolboxOutdated(toolbox, row.addon, cluster, settings.registry);
+      const why = toolboxOutdated(toolbox, row.addon, cluster, settings);
       if (why) {
         row.toolbox += ' (out of date)';
         row.toolboxTitle =
@@ -279,9 +279,12 @@ export class ClusterListComponent implements OnInit {
 }
 
 /** The image a new toolbox pod for the cluster would pull, as ToolboxPod asks for it. */
-function imageText(addon: AddonSettings, cluster: VksCluster, registry: string): string {
+function imageText(addon: AddonSettings, cluster: VksCluster, settings: ImageSettings): string {
   try {
-    return `Toolbox image: ${toolboxImage(addon, cluster, registry)}`;
+    const image = toolboxImage(addon, cluster, settings);
+    return settings.toolboxImage
+      ? `Toolbox image: ${image} (your provider's own, not VKS Terminal's)`
+      : `Toolbox image: ${image}`;
   } catch (e) {
     return message(e);
   }

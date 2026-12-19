@@ -55,6 +55,8 @@ func (t *tool) refusing(what string) { t.refused = what }
 
 var (
 	registryName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)*$`)
+	// An image named by its digest alone, as the page checks it (portal/src/app/plugin-settings.ts).
+	imageByDigest = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+@sha256:[0-9a-f]{64}$`)
 	// tokenOK is whether a token from an answer can go into a header.
 	tokenOK = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]+$`).MatchString
 )

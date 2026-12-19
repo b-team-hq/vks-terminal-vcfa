@@ -236,6 +236,18 @@ test("the plugin's settings cannot be read: the image is unknown", async (t) => 
   assert.match(c.title, /^Toolbox image unknown: the plugin's settings could not be read\./);
 });
 
+test("a toolbox image of the provider's own is shown as that", async (t) => {
+  const own = `registry.example.com/tools/toolbox@sha256:${'b'.repeat(64)}`;
+  const c = await addonCell(t, {
+    config: { toolboxImage: own, registry: 'registry.example.com/mirror' },
+    clusterAddon: withReady({ status: 'True' }),
+  });
+  assert.ok(
+    c.title.startsWith(`Toolbox image: ${own} (your provider's own, not VKS Terminal's)\n`),
+    c.title,
+  );
+});
+
 test('without a private registry, the image is where the add-on says', async (t) => {
   const c = await addonCell(t, { config: {}, clusterAddon: withReady({ status: 'True' }) });
   assert.ok(
