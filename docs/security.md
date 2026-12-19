@@ -134,18 +134,10 @@ changed release. Trusting a release is trusting GitHub and whoever can publish t
 The toolbox images are built in [vks-terminal-toolbox](https://github.com/b-team-hq/vks-terminal-toolbox), by its workflows. This repository
 builds none: [toolbox-images.json](../toolbox-images.json) pins, by digest, the ones a version of
 VKS Terminal starts, and CI and each release check that the registry has them under those digests.
-That build checks what it downloads:
 
-| Download | Checked by |
-| --- | --- |
-| aqua | Its SHA-256 |
-| Chisel, and the chisel-releases commit | Chisel's SHA-384, the commit archive's SHA-256 |
-| Each CLI | Its checksum in its set's `aqua-checksums.json` (SHA-256; SHA-512 for yq), and where a project signs its releases, the signature too: Cosign for cmctl, imgpkg, kubectl and yq, SLSA provenance for argocd. Antrea publishes no checksum file; antctl's SHA-256 is the digest GitHub recorded for the uploaded file. |
-| Ubuntu 24.04, the build stages' base | Its digest in the `Containerfile` |
-| vks-terminal-auth | Not downloaded: built from the same commit of vks-terminal-toolbox, in the Go image pinned by its digest in its `auth/Makefile`. The build is reproducible. |
-
-The Ubuntu packages are not pinned: Chisel takes each from Ubuntu's noble, noble-updates and
-noble-security pockets, so every rebuild picks up Ubuntu's security fixes.
+What that build checks of each download, what guards its releases, how to scan an image and the
+licences of what an image holds are in that repository's
+[security page](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/docs/security.md).
 
 ## Building and releasing
 
@@ -172,7 +164,10 @@ noble-security pockets, so every rebuild picks up Ubuntu's security fixes.
   provenance: `gh attestation verify FILE --repo b-team-hq/vks-terminal-vcfa` shows that this
   repository's release workflow published it. The toolbox images up to toolbox 0.13.1 were built
   and attested here (`gh attestation verify oci://IMAGE@DIGEST --repo
-  b-team-hq/vks-terminal-vcfa`); later ones are attested by vks-terminal-toolbox's releases.
+  b-team-hq/vks-terminal-vcfa`); later ones are attested by vks-terminal-toolbox's releases
+  (the same command with `--repo b-team-hq/vks-terminal-toolbox`,
+  [provenance](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/docs/security.md#building-and-releasing) there). `IMAGE@DIGEST` is the
+  add-on's toolbox repository with a digest from this version's `toolbox-images.json`.
 - **The installers are not signed** with an Apple or a Microsoft certificate, so macOS and Windows
   do not vouch for them: the attestation above is what does, for example
   `gh attestation verify install-vks-terminal-vcfa_Linux_x86_64 --repo b-team-hq/vks-terminal-vcfa`
@@ -183,21 +178,11 @@ noble-security pockets, so every rebuild picks up Ubuntu's security fixes.
   on its clusters, through kapp-controller. That is the publish job and the repository's owners:
   keep both few.
 
-## Scanning the image
-
-Scanners see the Ubuntu packages because vks-terminal-toolbox's `image/os/dpkg-status` writes, from Chisel's manifest, one
-dpkg record per package in `/var/lib/dpkg/status.d/` (with the package's `Source`, which Ubuntu's
-security data is keyed on), plus a `PACKAGE.md5sums` listing its files, as distroless images do.
-Without the file lists, Grype matched binaries such as `/usr/bin/jq` and `gzip` against upstream
-vulnerabilities that Ubuntu has patched.
-
 ## Licences and third-party code
 
 - **VKS Terminal** is Broadcom's, under the Apache License 2.0 ([LICENSE](../LICENSE),
-  [NOTICE](../NOTICE)). The plugin zip, the vks-terminal-auth archive and the toolbox images carry
-  both.
-- **vks-terminal-auth** uses Go's standard library only; its archive carries Go's licence, for the
-  statically linked standard library.
+  [NOTICE](../NOTICE)). The plugin zip carries both, and so do the toolbox images, whose own
+  programs (vks-terminal-auth among them) are vks-terminal-toolbox's, under the same licence.
 - **The installer** uses Go's standard library only, and carries this project's licence and Go's:
   `install-vks-terminal-vcfa --licenses` prints them.
 - **The plugin** bundles xterm.js and its fit, Unicode 11 and WebGL add-ons (MIT);
@@ -206,13 +191,7 @@ vulnerabilities that Ubuntu has patched.
   rxjs come from the portal at run time; the zip carries copies only as a fallback.
 - **No VCF Automation SDK code.** The plugin API, `@vcfa/container-hooks`, always comes from the
   portal, so the zip holds none of the SDK, which has its own licence.
-- **The toolbox images** hold third-party software. `/usr/share/doc/vks-terminal/THIRD-PARTY` in
-  each image says where every part's licence is:
-
-  | Part | Licences | Where the image carries them |
-  | --- | --- | --- |
-  | The CLIs | Apache 2.0, except yq (MIT) | Each project's licence and notice files, in `/usr/share/doc/<cli>/`. [`image/licenses/update`](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/image/licenses/update), in vks-terminal-toolbox, takes them from each project's source at the version the image carries; CI checks them, and the build stops at a CLI without them. |
-  | The Ubuntu packages | GPL, LGPL, BSD, MIT and others | Each package's `copyright` file, in `/usr/share/doc/<package>/`, which Canonical's slice definitions always include. The source of each is in Ubuntu's archive, by the source package and version in its dpkg record. |
-
-  The CLIs are their projects' release binaries. Like those releases, the image carries each
-  project's licence and notices, not those of the Go modules each binary is built from.
+- **The toolbox images** hold third-party software: the CLIs (Apache 2.0, except yq, MIT) and
+  the Ubuntu packages. `/usr/share/doc/vks-terminal/THIRD-PARTY` in each image says where every
+  part's licence is, and vks-terminal-toolbox's
+  [security page](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/docs/security.md#licences-and-third-party-code) has the table.
