@@ -250,7 +250,11 @@ certificate are valid, printing neither.
 ## What the page and the image expect of each other
 
 One VKS Terminal version, with the toolbox images it pins, fixes all of this
-([Versions](../README.md#versions)); it may change between versions.
+([Versions](../README.md#versions)); it may change between versions. The image's side of it is
+[the toolbox contract](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/docs/contract.md),
+in vks-terminal-toolbox, which has a number. An image says which contract it keeps, and this
+version runs toolboxes of contract 1 and those from before the contract had a number (the images
+up to 0.13.1).
 
 | What | The contract |
 | --- | --- |
@@ -259,7 +263,7 @@ One VKS Terminal version, with the toolbox images it pins, fixes all of this
 | Settings keys | `VCFA_URL` (https), `ORG`, `PROJECT`, `NAMESPACE`, `NAMESPACE_ENDPOINT` (`/proxy/k8s/namespaces/…`), `CLUSTER`, `CLUSTER_UID`, `CLUSTER_SERVER` (https); optional `PINNIPED_AUTHENTICATOR` (default `tm-vks-jwt-authenticator`) |
 | CAs | `ca.crt` (VCF Automation's, optional) and `cluster-ca.crt` next to the settings |
 | Writable volumes | `/home/toolbox` (2 GiB), `/tmp` (1 GiB), `/var/lib/vks-terminal` (`$VKS_TERMINAL_STATE`) |
-| Start | `vks-terminal: ready` or `vks-terminal: install failed` in the log |
+| Start | `vks-terminal: ready` or `vks-terminal: install failed` in the log. From toolbox 0.14.0 on, `vks-terminal: contract N` comes before them: the page looks for the first such line, and a ready toolbox of a contract this version does not know gets no session and no terminal. The page then says which contracts it runs, since recreating the pod would not change its image |
 | Shell | `vks-terminal-shell USER ROWS COLS`: `bash -l` under `dtach`, socket `/tmp/vks-terminal/USER`. Pages for toolboxes without it run a script with `dtach`, `ps`, `setsid` and `stty` |
 | Upload | `vks-terminal-files put`: a JSON header line, then the files' bytes, on standard input; JSON lines on standard output ([Uploads](#uploads)). `vks-terminal-files --version` tells whether a toolbox has it |
 | Token | `vks-terminal-auth token`, one line on standard input, for the connection in `$VKS_TERMINAL_ATTACHMENT` (`<tab>.<number>`); `vks-terminal-auth forget` removes it; `vks-terminal-auth release`, with the same variable and the shell's socket in `$VKS_TERMINAL_SHELL`, removes it or not, and prints `removed` or `kept` |

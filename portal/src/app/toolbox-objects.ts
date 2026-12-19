@@ -36,6 +36,65 @@ export const READY_LINE = 'vks-terminal: ready';
 export const FAILED_LINE = 'vks-terminal: install failed';
 
 /**
+ * The toolbox contracts this page knows how to run a toolbox of (vks-terminal-toolbox's
+ * docs/contract.md): from OLDEST_CONTRACT to NEWEST_CONTRACT. An image from before the contract had
+ * a number (the toolbox images up to 0.13.1) names none, and counts as contract 0.
+ */
+export const OLDEST_CONTRACT = 0;
+export const NEWEST_CONTRACT = 1;
+/** What toolbox start prints first on standard output: the contract its image keeps. */
+const CONTRACT_LINE = /^vks-terminal: contract ([1-9][0-9]{0,8})$/;
+
+/**
+ * The toolbox contract a pod's log names, or 0 if it names none. toolbox start prints the line
+ * first on standard output, but a pod's log mixes standard error in, so the line is looked for, and
+ * the first one counts.
+ */
+export function toolboxContract(lines: string[]): number {
+  for (const line of lines) {
+    const found = CONTRACT_LINE.exec(line);
+    if (found) {
+      return Number(found[1]);
+    }
+  }
+  return 0;
+}
+
+/**
+ * Why this page cannot run a toolbox whose image keeps CONTRACT, or '' if it can. The page and the
+ * image must agree on what the page runs in the pod, so a toolbox of a contract the page does not
+ * know gets no terminal: recreating the pod would not change its image, so the message is for
+ * whoever installed VKS Terminal.
+ */
+export function contractMismatch(
+  contract: number,
+  oldest = OLDEST_CONTRACT,
+  newest = NEWEST_CONTRACT,
+): string {
+  const range =
+    oldest === newest
+      ? `contract ${newest}`
+      : `contracts ${oldest === 0 ? 'up to' : `${oldest} to`} ${newest}`;
+  if (contract > newest) {
+    return (
+      `The toolbox image keeps toolbox contract ${contract}, which is newer than this version of ` +
+      `VKS Terminal (${VERSION}) knows: it runs toolboxes of ${range}. Ask whoever manages VKS ` +
+      'Terminal to upgrade it, or to use a toolbox image made for this version.'
+    );
+  }
+  if (contract < oldest) {
+    const theirs =
+      contract === 0 ? 'is from before toolbox contracts' : `keeps toolbox contract ${contract}`;
+    return (
+      `The toolbox image ${theirs}, which is too old for this version of VKS Terminal ` +
+      `(${VERSION}): it runs toolboxes of ${range}. Ask whoever manages VKS Terminal to use a ` +
+      'toolbox image made for this version.'
+    );
+  }
+  return '';
+}
+
+/**
  * The size limit of a toolbox's home folder: vks-terminal-files (vks-terminal-toolbox's
  * auth/internal/upload, HomeLimit) counts uploads against it, and VKS Terminal for vCenter's pods
  * have the same.

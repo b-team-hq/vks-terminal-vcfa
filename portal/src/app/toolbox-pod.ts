@@ -7,7 +7,9 @@ import {
   IDLE_KEY,
   READY_LINE,
   STUCK,
+  contractMismatch,
   podState,
+  toolboxContract,
   toolboxMismatch,
   toolboxName,
   toolboxObjects,
@@ -20,6 +22,17 @@ import { runExec } from './pod-exec';
 import { type Vcfa, type VsphereNamespace, message } from './vcfa';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Throws unless a ready toolbox, whose log has LINES, keeps a toolbox contract this page knows
+ * (see contractMismatch).
+ */
+function agreed(lines: string[]): void {
+  const why = contractMismatch(toolboxContract(lines));
+  if (why) {
+    throw new Error(why);
+  }
+}
 
 /** Whether each pod, by UID, has vks-terminal-shell, as ToolboxPod.hasShell found out. */
 const shells = new Map<string, Promise<boolean>>();
@@ -361,6 +374,7 @@ export class ToolboxPod {
         const lines = log.split('\n').filter((l, i, a) => l || i < a.length - 1);
         progress.alive();
         if (first && lines.includes(READY_LINE)) {
+          agreed(lines);
           return;
         }
         const failed = lines.includes(FAILED_LINE);
@@ -370,6 +384,7 @@ export class ToolboxPod {
         }
         shown = Math.max(shown, lines.length);
         if (lines.includes(READY_LINE)) {
+          agreed(lines);
           return;
         }
         if (failed) {
