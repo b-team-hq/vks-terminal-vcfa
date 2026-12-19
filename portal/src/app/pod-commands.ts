@@ -17,7 +17,7 @@ export function shellName(user: string): string {
   );
 }
 
-/** The toolbox image's command for the user's shell (auth/cmd/vks-terminal-shell). */
+/** The toolbox image's command for the user's shell (in vks-terminal-toolbox's auth/cmd). */
 const SHELL = '/usr/local/bin/vks-terminal-shell';
 
 /**
@@ -26,7 +26,7 @@ const SHELL = '/usr/local/bin/vks-terminal-shell';
  */
 export const SHELL_CHECK_COMMAND = [SHELL, '--version'];
 
-/** The toolbox image's command for uploads (auth/cmd/vks-terminal-files). */
+/** The toolbox image's command for uploads (in vks-terminal-toolbox's auth/cmd). */
 const FILES = '/usr/local/bin/vks-terminal-files';
 
 /**
@@ -84,7 +84,7 @@ const AUTH = ['/usr/local/bin/vks-terminal-auth'];
 
 /**
  * The command that takes the user's session token on its standard input: `vks-terminal-auth
- * token` (auth/ in this repository; see runExec). The pod keeps ATTACHMENT, the
+ * token` (auth/ in vks-terminal-toolbox; see runExec). The pod keeps ATTACHMENT, the
  * terminal connection it is for, with the token. It comes in the environment, where a toolbox from an
  * earlier version, which knows no attachments, does not mind it.
  */

@@ -5,8 +5,9 @@ It holds the GitHub release's files (the installer for each system, the portal p
 `addonrepository.yaml` and `SHA256SUMS`), and its ImagesLock lists, by digest, everything a
 Supervisor, its clusters and the toolbox pods pull:
 
-- the toolbox image for each Kubernetes minor version,
-- vks-terminal-auth,
+- the toolbox image for each Kubernetes minor version that the release pins
+  ([toolbox-images.json](../toolbox-images.json)),
+- vks-terminal-auth, of the same toolbox version,
 - the add-on catalog, itself an imgpkg bundle, which imgpkg copies along with it.
 
 The portal plugin starts a toolbox image by its digest, never by its tag, so the copy on your

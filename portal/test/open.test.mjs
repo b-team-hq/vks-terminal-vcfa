@@ -1,7 +1,7 @@
 // Tests of opening a terminal in a real browser, with a made-up portal, VCF Automation and toolbox
 // pod (portal.mjs): the settings, add-ons, clusters and pods that keep a toolbox from starting, what
 // the page says about each, and that no such pod ever gets the user's session; the out-of-date
-// warning; and the image a release build asks for.
+// warning; and the image the page asks for.
 import assert from 'node:assert/strict';
 import { DIGEST, button, portal, says, setUp, shown, signedIn, test, until } from './portal.mjs';
 
@@ -41,14 +41,14 @@ test('a cluster on a Kubernetes version without a toolbox says so and makes no p
   let s = await portal(t, { version: 'v2' });
   await openFails(s, 'Cluster c1 has no Kubernetes version the toolbox knows (v2).');
   assert.equal(s.pod, undefined);
-  // A release knows only the images it was released with.
-  s = await portal(t, { version: 'v1.35.4', app: 'release' });
+  // A version knows only the images it was built with (toolbox-images.json).
+  s = await portal(t, { version: 'v1.35.4' });
   await openFails(s, 'VKS Terminal 9.9.9 has no toolbox image for Kubernetes 1.35 (cluster c1).');
   assert.equal(s.pod, undefined);
 });
 
-test('a release build starts the toolbox by digest; a development build by tag', async (t) => {
-  let s = await portal(t, { app: 'release' });
+test('the page starts the toolbox by digest, from a private registry too', async (t) => {
+  let s = await portal(t);
   await s.open();
   assert.equal(
     s.pod.spec.containers[0].image,
@@ -58,7 +58,7 @@ test('a release build starts the toolbox by digest; a development build by tag',
   await s.open();
   assert.equal(
     s.pod.spec.containers[0].image,
-    'registry.example.com/mirror/vks-terminal/vks-terminal:1.36-9.9.9',
+    `registry.example.com/mirror/vks-terminal/vks-terminal@${DIGEST}`,
   );
 });
 
