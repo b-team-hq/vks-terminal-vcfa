@@ -3,7 +3,7 @@
   "name": "VKS Terminal",
   "containerVersion": "9.1.0",
   "manifestVersion": "7.0.0",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "scope": ["tenant"],
   "permissions": [],
   "description": "A terminal with kubectl, helm and k9s for each of your VKS clusters",
