@@ -50,6 +50,8 @@ export interface Progress {
 export class ToolboxPod {
   /** The image this plugin runs the user's toolbox from, and the settings it gives it, once known. */
   private image = '';
+  /** Whether that image is the provider's own (the installer's --toolbox-image). */
+  private ownImage = false;
   private settingsData: Record<string, string> = {};
   /** The UID of the pod waitReady checked, which alone gets the user's session token. */
   private uid = '';
@@ -124,6 +126,7 @@ export class ToolboxPod {
       user,
     });
     this.image = objects.image;
+    this.ownImage = !!settings.toolboxImage;
     this.settingsData = objects.configMap.data;
     return objects;
   }
@@ -298,7 +301,7 @@ export class ToolboxPod {
         this.vcfa.addon(this.ns, this.cluster),
         this.vcfa.settings(),
       ]);
-      return pod && addon ? toolboxOutdated(pod, addon, cluster, settings.registry) : '';
+      return pod && addon ? toolboxOutdated(pod, addon, cluster, settings) : '';
     } catch {
       return '';
     }
@@ -355,10 +358,14 @@ export class ToolboxPod {
         pod.status?.phase === 'Succeeded' ||
         STUCK.test(state)
       ) {
-        const pull = /ErrImagePull|ImagePullBackOff/.test(state)
-          ? ' The toolbox image cannot be pulled: there may be none for this Kubernetes version ' +
-            'yet, or the registry is out of reach; ask whoever manages the cluster.'
-          : ' Recreate it to try again.';
+        const pull = !/ErrImagePull|ImagePullBackOff/.test(state)
+          ? ' Recreate it to try again.'
+          : this.ownImage
+            ? ` The toolbox image cannot be pulled: ${this.image} is your provider's own, and the ` +
+              'Supervisor must be able to pull it without a pull secret; ask whoever manages ' +
+              'VKS Terminal.'
+            : ' The toolbox image cannot be pulled: there may be none for this Kubernetes ' +
+              'version yet, or the registry is out of reach; ask whoever manages the cluster.';
         throw new Error(`Toolbox pod ${name} cannot start: ${state}.${pull}`);
       }
       if (pod.status?.phase === 'Running') {

@@ -42,8 +42,10 @@ user a vSphere Namespace of their own.
 
 ## Nothing secret in the plugin
 
-`assets/config.json` holds the CA certificate and, if given, VCF Automation's address for pods. The
-plugin's files are served only to signed-in users of the organizations it is published to.
+`assets/config.json` holds the CA certificate and, if given, VCF Automation's address for pods, a
+private registry, and a toolbox image of the provider's own. The plugin's files are served only to
+signed-in users of the organizations it is published to, who thereby see that registry and image
+by name.
 
 That CA is what toolbox pods trust VCF Automation by. [The installer](#the-installer) says where
 it comes from.
@@ -102,6 +104,15 @@ changed release. Trusting a release is trusting GitHub and whoever can publish t
 - **Built once, checked, never downloaded at start.** The toolbox image's CLIs are pinned by
   checksum when it is built; nothing is downloaded or installed when the pod starts. The page
   passes the pod only its settings and CAs.
+- **A provider's own toolbox image is the provider's to vouch for.** With `plugin --toolbox-image`
+  every toolbox pod runs that image, and gets what a default one gets: the user's portal session
+  token and the cluster certificate made from it. The installer and the page take it only by its
+  digest, without a tag, so a later push cannot change what runs; nothing here checks what is in
+  it, who built it, or that it has an attestation. The setting is in the plugin's own files
+  (`assets/config.json`), which only a provider administrator can change, and who can change those
+  can change the page itself. The page reads the toolbox contract the image says it keeps and
+  gives no session to one it does not know, which catches an image made for another version, not a
+  hostile one. The pod is locked down as any other (below).
 - **The vSphere Pod's security context** (checked on VCF 9.1.2):
 
   | | |

@@ -51,6 +51,13 @@ for [one you built](#build-the-plugin). The installer's source is in
    - `--yes` to answer yes to the other questions. A run outside a terminal needs `--ca` and
      `--yes`.
    - `--pod-vcfa URL` if toolbox pods reach VCF Automation at another address than browsers do.
+   - `--toolbox-image IMAGE` to have every toolbox pod run an image of your own
+     ([Build your own toolbox image](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/docs/build-your-own.md)) in place of this release's. Name
+     it by its digest, as `registry.example.com/path@sha256:...`, with no tag: users' sessions go
+     into pods of this image. It is pulled as given, whatever `--registry` says and whatever a
+     cluster's Kubernetes version is, so the Supervisor must be able to pull it without a pull
+     secret. Pass it on every install: the installer does not read the settings of the plugin it
+     replaces, and says which image the toolbox pods will run before it asks.
    - `--files DIR` to install the plugin zip in that folder (`vks-terminal-VERSION.zip`) instead of
      the release's.
 2. Reload the tenant portal. **VKS Terminal** is at the top of Build & Deploy > Services.

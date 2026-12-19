@@ -1,11 +1,12 @@
 // What a user's toolbox pod for a VKS cluster is: its name, image, labels, the pod and ConfigMap
 // objects, and how its state reads. The pod runs the toolbox image for the cluster's Kubernetes
 // version (vks-terminal-toolbox builds it; ../../../toolbox-images.json names the ones this version
-// starts), from the repository the cluster's vks-terminal add-on names (addon/), and holds no
+// starts), from the repository the cluster's vks-terminal add-on names (addon/), or the one image
+// the provider installed the plugin with (the installer's --toolbox-image), and holds no
 // administrator credential: kubectl acts as the user, with the portal session the page passes in
 // (vks-terminal-auth, in the image). toolbox-pod.ts creates and manages it.
 import type { PodObject } from './kubernetes-objects';
-import type { PluginSettings } from './plugin-settings';
+import type { ImageSettings, PluginSettings } from './plugin-settings';
 import type { AddonSettings, ClusterAccess, VksCluster, VsphereNamespace } from './vcfa';
 import { TOOLBOX_DIGESTS, VERSION } from './version';
 
@@ -178,8 +179,21 @@ export function relocated(repository: string, registry: string): string {
  * (on the private registry, if the plugin has one). The plugin knows each image's digest and
  * starts the image by it, as <repository>@sha256:..., so a tag moved since cannot change what
  * users run. Only those images are known to match what this plugin expects of a pod.
+ *
+ * With a toolbox image of the provider's own (the installer's --toolbox-image), every cluster's
+ * toolbox runs that image, as it is named: whatever the cluster's Kubernetes version, the add-on's
+ * repository and the private registry. It is named by its digest too. Which toolbox contract it
+ * keeps is read from the pod's log when it starts (toolboxContract).
  */
-export function toolboxImage(addon: AddonSettings, cluster: VksCluster, registry = ''): string {
+export function toolboxImage(
+  addon: AddonSettings,
+  cluster: VksCluster,
+  settings: ImageSettings,
+): string {
+  if (settings.toolboxImage) {
+    return settings.toolboxImage;
+  }
+  const registry = settings.registry;
   const minor = kubernetesMinor(cluster.version);
   if (!minor) {
     throw new Error(
@@ -222,14 +236,15 @@ function settingsFile(values: [string, string][]): string {
 /**
  * Why a user's existing toolbox pod is not what this plugin would make now, or '' if it is: it was
  * made by another VKS Terminal version (an upgrade), or runs another image (the cluster moved to
- * another Kubernetes minor version, or the plugin to another registry). Such a pod keeps running,
+ * another Kubernetes minor version, or the plugin to another registry or another toolbox image of
+ * the provider's own). Such a pod keeps running,
  * with the user's files and shell, until the user recreates it: the page only says so.
  */
 export function toolboxOutdated(
   pod: PodObject,
   addon: AddonSettings,
   cluster: VksCluster,
-  registry: string,
+  settings: ImageSettings,
 ): string {
   const version = pod.metadata.labels?.['app.kubernetes.io/version'] ?? '';
   if (version !== VERSION) {
@@ -237,13 +252,13 @@ export function toolboxOutdated(
   }
   let image: string;
   try {
-    image = toolboxImage(addon, cluster, registry);
+    image = toolboxImage(addon, cluster, settings);
   } catch {
     return '';
   }
   const running = pod.spec?.containers?.find((c) => c.name === 'toolbox')?.image ?? '';
   if (running && running !== image) {
-    const minor = kubernetesMinor(cluster.version);
+    const minor = settings.toolboxImage ? '' : kubernetesMinor(cluster.version);
     return (
       `it runs image ${running}, and the current one is ${image}` +
       (minor ? ` (for Kubernetes ${minor})` : '')
@@ -268,7 +283,7 @@ export function toolboxObjects(o: {
   image: string;
 } {
   const name = o.name;
-  const image = toolboxImage(o.addon, o.cluster, o.settings.registry);
+  const image = toolboxImage(o.addon, o.cluster, o.settings);
   const env = settingsFile([
     ['VCFA_URL', o.settings.vcfaUrl],
     ['ORG', o.org],

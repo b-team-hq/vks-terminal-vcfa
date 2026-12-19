@@ -103,6 +103,21 @@ func TestRun(t *testing.T) {
 		{"plugin --vcfa vcfa.example.com --all-orgs --registry https://mirror.example.com", 1, "",
 			"install-vks-terminal-vcfa: --registry must look like registry.example.com[:port][/path], in lower case\n"},
 		{"plugin --vcfa vcfa.example.com --all-orgs", 1, "", "install-vks-terminal-vcfa: which release? Use the installer of a GitHub release, or pass --files DIR\n"},
+		{"plugin --remove --toolbox-image registry.example.com/tools/toolbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, "",
+			"install-vks-terminal-vcfa: --toolbox-image is the image an installed plugin starts, and goes with an install: not with --remove or --status. Nothing changed.\n"},
+		{"plugin --status --toolbox-image registry.example.com/tools/toolbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, "",
+			"install-vks-terminal-vcfa: --toolbox-image is the image an installed plugin starts, and goes with an install: not with --remove or --status. Nothing changed.\n"},
+		{"plugin --toolbox-image", 1, "", "install-vks-terminal-vcfa: --toolbox-image needs a value\n"},
+		// A toolbox image is named by its digest, and by nothing that can be moved.
+		{"plugin --vcfa vcfa.example.com --all-orgs --toolbox-image registry.example.com/tools/toolbox:1.0", 1, "",
+			"install-vks-terminal-vcfa: --toolbox-image registry.example.com/tools/toolbox:1.0 is not an image named by its digest: users' sessions go into pods of this image, " +
+				"so pass it as registry.example.com[:port]/path@sha256:DIGEST, in lower case and without a tag. Nothing changed.\n"},
+		{"plugin --vcfa vcfa.example.com --all-orgs --toolbox-image registry.example.com/tools/toolbox:1.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, "",
+			"install-vks-terminal-vcfa: --toolbox-image registry.example.com/tools/toolbox:1.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa is not an image named by its digest: users' sessions go into pods of this image, " +
+				"so pass it as registry.example.com[:port]/path@sha256:DIGEST, in lower case and without a tag. Nothing changed.\n"},
+		// One that is named by its digest passes: the run goes on to what it installs.
+		{"plugin --vcfa vcfa.example.com --all-orgs --toolbox-image registry.example.com:5443/tools/toolbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, "",
+			"install-vks-terminal-vcfa: which release? Use the installer of a GitHub release, or pass --files DIR\n"},
 		{"plugin --vcfa vcfa.example.com --all-orgs --files /nowhere", 1, "", "install-vks-terminal-vcfa: cannot read the folder /nowhere\n"},
 	} {
 		var out, errors bytes.Buffer
@@ -435,8 +450,10 @@ func TestWithSettings(t *testing.T) {
 	}{
 		{settings{}, "{}\n"},
 		{settings{CA: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----"}, "{\n  \"ca\": \"-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\"\n}\n"},
-		{settings{"https://vcfa.internal.example.com", "CA", "mirror.example.com:5443/vks"},
+		{settings{VcfaURL: "https://vcfa.internal.example.com", CA: "CA", Registry: "mirror.example.com:5443/vks"},
 			"{\n  \"vcfaUrl\": \"https://vcfa.internal.example.com\",\n  \"ca\": \"CA\",\n  \"registry\": \"mirror.example.com:5443/vks\"\n}\n"},
+		{settings{CA: "CA", ToolboxImage: "registry.example.com/tools/toolbox@sha256:" + strings.Repeat("a", 64)},
+			"{\n  \"ca\": \"CA\",\n  \"toolboxImage\": \"registry.example.com/tools/toolbox@sha256:" + strings.Repeat("a", 64) + "\"\n}\n"},
 	} {
 		prepared, err := withSettings(plugin.Bytes(), c.s)
 		if err != nil {
