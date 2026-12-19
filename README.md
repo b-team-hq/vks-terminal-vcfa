@@ -204,8 +204,13 @@ Nothing recreates a toolbox without its user's click.
 
 A release is one tag, `v<version>`, on a commit in `main`. GitHub Actions builds, tests and
 publishes every part in this repository to `ghcr.io/<owner>/vks-terminal/`, and makes the GitHub
-release last. A version is released once. The toolbox images are released on their own, from
-vks-terminal-toolbox, before the version of VKS Terminal that pins them.
+release last. A version is released once.
+
+The toolbox images are not part of it. A version that needs newer ones takes two releases: first
+the toolbox's, from vks-terminal-toolbox
+([its releases](https://github.com/b-team-hq/vks-terminal-toolbox#releases)), then, once a pull
+request here has moved `toolbox-images.json` to that release's digests ([Versions](#versions)),
+this one.
 
 1. In a pull request, raise the version, with `version` set to it (such as `version=1.2.3`):
 
