@@ -29,9 +29,9 @@ spec:
             imageRepository:
               type: string
               description: >-
-                The toolbox images, tagged with a Kubernetes minor version and VKS Terminal's version
-                (such as 1.36-0.7.0). VKS Terminal starts a user's toolbox pod from the tag of the
-                cluster's Kubernetes version and its own version.
+                The repository of the toolbox images. VKS Terminal starts a user's toolbox pod from
+                the image of the cluster's Kubernetes minor version that its release pins, by that
+                image's digest.
               default: #@ data.values.pull + "/vks-terminal/vks-terminal"
               #! A repository without a tag or digest: a lowercase registry host, an optional port, and
               #! a path, such as registry.example.com/vks-terminal/vks-terminal.

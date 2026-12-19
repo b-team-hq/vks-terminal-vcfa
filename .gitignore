@@ -1,5 +1,4 @@
 # Build output: each part's build writes its own dist/.
-/auth/dist/
 /addon/dist/
 /portal/dist/
 /installer/dist/

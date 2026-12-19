@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# check-toolbox-images: checks toolbox-images.json, which names the toolbox images this VKS Terminal
+# starts. vks-terminal-toolbox builds and publishes them; this repository only pins them:
+#   version  the toolbox's version, which the images' tags carry (<minor>-<version>)
+#   images   each Kubernetes minor version's image, by its digest
+#   auth     vks-terminal-auth's own image of that version, by its digest
+#
+# usage: check-toolbox-images [REPOSITORY AUTH]
+#
+# Without arguments it checks the file's shape, offline. With the toolbox images' repository and
+# vks-terminal-auth's (such as ghcr.io/b-team-hq/vks-terminal/vks-terminal and
+# ghcr.io/b-team-hq/vks-terminal/vks-terminal-auth) it also asks the registry, with skopeo and
+# without logging in, that each tag of that version is there and has the digest the file names.
+# TOOLBOX_IMAGES names another file to check.
+set -euo pipefail
+
+fail() {
+  echo "check-toolbox-images: $*" >&2
+  exit 1
+}
+
+file=${TOOLBOX_IMAGES:-$(cd "$(dirname "$0")/../.." && pwd)/toolbox-images.json}
+case $# in 0 | 2) ;; *) fail "usage: check-toolbox-images [REPOSITORY AUTH]" ;; esac
+[ -f "$file" ] || fail "$file is not there"
+
+jq -e '
+  def digest: type == "string" and test("^sha256:[0-9a-f]{64}$");
+  type == "object"
+  and (keys == ["auth", "images", "version"])
+  and (.version | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+  and (.auth | digest)
+  and (.images | type == "object" and length > 0)
+  and (.images | to_entries | all((.key | test("^1\\.[0-9]+$")) and (.value | digest)))
+' "$file" >/dev/null || fail "$file is not {version: X.Y.Z, images: {1.N: sha256:..., ...}, auth: sha256:...}"
+
+version=$(jq -r .version "$file")
+echo "toolbox $version: Kubernetes $(jq -r '.images | keys | join(", ")' "$file")"
+[ $# -eq 2 ] || exit 0
+
+# has IMAGE DIGEST: the registry's IMAGE, a tag, is the image with DIGEST.
+has() {
+  local found
+  found=$(skopeo inspect --format '{{.Digest}}' "docker://$1") || fail "the registry has no $1"
+  [ "$found" = "$2" ] || fail "$1 is $found, but $file names $2"
+  echo "$1 is $2"
+}
+while read -r minor digest; do
+  has "$1:$minor-$version" "$digest"
+done < <(jq -r '.images | to_entries[] | "\(.key) \(.value)"' "$file")
+has "$2:$version" "$(jq -r .auth "$file")"

@@ -1,8 +1,9 @@
 // What a user's toolbox pod for a VKS cluster is: its name, image, labels, the pod and ConfigMap
 // objects, and how its state reads. The pod runs the toolbox image for the cluster's Kubernetes
-// version (image/ in this repository), from the repository the cluster's vks-terminal add-on names
-// (addon/), and holds no administrator credential: kubectl acts as the user, with the portal
-// session the page passes in (vks-terminal-auth, auth/). toolbox-pod.ts creates and manages it.
+// version (vks-terminal-toolbox builds it; ../../../toolbox-images.json names the ones this version
+// starts), from the repository the cluster's vks-terminal add-on names (addon/), and holds no
+// administrator credential: kubectl acts as the user, with the portal session the page passes in
+// (vks-terminal-auth, in the image). toolbox-pod.ts creates and manages it.
 import type { PodObject } from './kubernetes-objects';
 import type { PluginSettings } from './plugin-settings';
 import type { AddonSettings, ClusterAccess, VksCluster, VsphereNamespace } from './vcfa';
@@ -35,8 +36,9 @@ export const READY_LINE = 'vks-terminal: ready';
 export const FAILED_LINE = 'vks-terminal: install failed';
 
 /**
- * The size limit of a toolbox's home folder: vks-terminal-files (auth/internal/upload HomeLimit)
- * counts uploads against it, and VKS Terminal for vCenter's pods have the same.
+ * The size limit of a toolbox's home folder: vks-terminal-files (vks-terminal-toolbox's
+ * auth/internal/upload, HomeLimit) counts uploads against it, and VKS Terminal for vCenter's pods
+ * have the same.
  */
 export const HOME_LIMIT = '2Gi';
 
@@ -112,12 +114,11 @@ export function relocated(repository: string, registry: string): string {
 }
 
 /**
- * The toolbox image for a cluster: the image of the cluster's Kubernetes minor version and this
- * plugin's version (VKS Terminal's), from the repository the add-on names (on the private registry,
- * if the plugin has one). A release build knows each image's digest and starts the image by it, as
- * <repository>@sha256:..., so a tag moved since the release cannot change what users run; a
- * development build uses the tag, such as :1.36-0.7.0. Only the image of the same version is known
- * to match what this plugin expects of a pod.
+ * The toolbox image for a cluster: the image of the cluster's Kubernetes minor version that this
+ * version of the plugin was built with (toolbox-images.json), from the repository the add-on names
+ * (on the private registry, if the plugin has one). The plugin knows each image's digest and
+ * starts the image by it, as <repository>@sha256:..., so a tag moved since cannot change what
+ * users run. Only those images are known to match what this plugin expects of a pod.
  */
 export function toolboxImage(addon: AddonSettings, cluster: VksCluster, registry = ''): string {
   const minor = kubernetesMinor(cluster.version);
@@ -133,9 +134,6 @@ export function toolboxImage(addon: AddonSettings, cluster: VksCluster, registry
       `The vks-terminal add-on of cluster ${cluster.name} names no valid image repository ` +
         `(${repository}).`,
     );
-  }
-  if (Object.keys(TOOLBOX_DIGESTS).length === 0) {
-    return `${repository}:${minor}-${VERSION}`;
   }
   const digest = TOOLBOX_DIGESTS[minor];
   if (!digest) {

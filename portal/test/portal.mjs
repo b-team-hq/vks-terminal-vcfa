@@ -1,6 +1,6 @@
 // What the browser tests of the plugin's page share: the page, built for a test; Chrome, kept off
 // the network; and a made-up portal, VCF Automation and toolbox pod around the page. The pod
-// answers token, forget and release as vks-terminal-auth does (auth/internal/state tests the real
+// answers token, forget and release as vks-terminal-auth does (vks-terminal-toolbox tests the real
 // ones), and two tabs share it. Nothing leaves the browser: every request the page makes is
 // answered here, and Chrome resolves no host and uses no proxy, so a request this file forgot fails
 // at once.
@@ -24,7 +24,7 @@ const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const PEM = '-----BEGIN CERTIFICATE-----\nsample\n-----END CERTIFICATE-----';
 const TRACE_DIR = process.env.TRACE_DIR;
 let browser;
-const bundles = {};
+let app;
 
 /**
  * Chrome as the tests start it: without WebGL, so that the terminal's text is in the page where the
@@ -36,8 +36,11 @@ export function launch() {
   return chromium.launch(executablePath ? { executablePath, args } : { channel: 'chrome', args });
 }
 
-/** The page, for a development build (tags) or a release (DIGESTS), from what ngc wrote to OUT. */
-async function bundle(out, digests) {
+/**
+ * The page, from what ngc wrote to OUT, built as webpack.config.js builds it: with the digest of
+ * each toolbox image it starts (here only Kubernetes 1.36's, DIGEST).
+ */
+async function bundle(out) {
   const result = await build({
     entryPoints: [join(out, 'test/page.js')],
     bundle: true,
@@ -47,7 +50,7 @@ async function bundle(out, digests) {
     alias: { '@vcfa/container-hooks': join(out, 'test/hooks.js') },
     define: {
       VKS_TERMINAL_VERSION: '"9.9.9"',
-      VKS_TERMINAL_TOOLBOX_DIGESTS: JSON.stringify(digests),
+      VKS_TERMINAL_TOOLBOX_DIGESTS: JSON.stringify({ 1.36: DIGEST }),
       __webpack_public_path__: '"/"',
     },
   });
@@ -72,8 +75,7 @@ export function setUp(name) {
       ],
       { stdio: 'inherit' },
     );
-    bundles.dev = await bundle(out, {});
-    bundles.release = await bundle(out, { 1.36: DIGEST });
+    app = await bundle(out);
     browser = await launch();
   });
   after(() => browser?.close());
@@ -135,7 +137,6 @@ export async function portal(
   {
     config = {},
     version = 'v1.36.1',
-    app = 'dev',
     old = false,
     shellHelper = true,
     filesHelper = true,
@@ -206,7 +207,7 @@ export async function portal(
       return route.fulfill({ contentType: 'text/html', body });
     }
     if (path === '/app.js') {
-      return route.fulfill({ contentType: 'text/javascript', body: bundles[app] });
+      return route.fulfill({ contentType: 'text/javascript', body: app });
     }
     if (path.endsWith('config.json')) {
       return config ? reply(config) : reply({}, 503);
@@ -297,7 +298,7 @@ export async function portal(
       return end(success);
     }
     if (command[0] === '/usr/local/bin/vks-terminal-files') {
-      // vks-terminal-files as auth/internal/upload has it: a header line, then the bytes.
+      // vks-terminal-files as vks-terminal-toolbox's auth/internal/upload has it: a header line, then the bytes.
       if (command[1] === '--version') {
         if (!filesHelper) {
           return end(

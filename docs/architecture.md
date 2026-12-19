@@ -9,8 +9,8 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
 | Part | Runs in | What it does |
 | --- | --- | --- |
 | [add-on](../addon/README.md) | The Supervisor (VKS) | Makes ConfigMap `<cluster>-vks-terminal` in the cluster's vSphere Namespace, with `imageRepository` and `addonVersion`: the switch the page reads. Binds VCF Automation groups to cluster roles in the cluster. |
-| [auth](../auth/README.md) | The toolbox pod | Keeps the user's portal session token, writes the kubectl contexts, and gets the cluster certificate. |
-| [image](../image/README.md) | The toolbox pod | Every CLI, and the pod's start (`toolbox start`). |
+| [auth](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/auth/README.md), in vks-terminal-toolbox | The toolbox pod | Keeps the user's portal session token, writes the kubectl contexts, and gets the cluster certificate. |
+| [image](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/image/README.md), in vks-terminal-toolbox | The toolbox pod | Every CLI, and the pod's start (`toolbox start`). |
 | [portal](../portal/README.md) | The user's browser | Lists the user's clusters, creates the user's toolbox pod as that user, and runs the terminal. |
 
 ## From a click to a shell
@@ -25,9 +25,10 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
    not say whether the add-on has finished installing. The page asks for no right to read it.
 2. **The page creates the toolbox pod**, the first time the user opens that cluster, as the
    signed-in user: vSphere Pod `<cluster>-toolbox-<user>` and a ConfigMap of the same name with the
-   pod's settings. The image is the add-on's `imageRepository`, tagged with the cluster's
-   Kubernetes minor version and the plugin's version: `spec.topology.version` `v1.36.6+vmware.2`
-   and plugin 0.7.0 give `:1.36-0.7.0`.
+   pod's settings. The image is in the add-on's `imageRepository`, by the digest the plugin was
+   built with for the cluster's Kubernetes minor version
+   ([toolbox-images.json](../toolbox-images.json)): `spec.topology.version` `v1.36.6+vmware.2`
+   gives the image pinned for `1.36`, as `<imageRepository>@sha256:...`.
 3. **The pod starts.** `toolbox start`, the image's command, checks the writable volumes, writes the
    CA bundle (the image's public CAs plus `ca.crt`) and runs `vks-terminal-auth setup`, which
    writes the kubectl contexts. It then prints `vks-terminal: ready`, or, if a volume is not
@@ -108,7 +109,7 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
   (`/tmp/vks-terminal/<user>` in the pod). Leaving the page or losing the connection leaves the
   shell running; opening the terminal again returns to it, until the user types `exit`.
 - **One program starts it.** The command of every terminal connection is the toolbox image's
-  `vks-terminal-shell USER ROWS COLS` ([`auth/cmd/vks-terminal-shell`](../auth/cmd/vks-terminal-shell/main.go)):
+  `vks-terminal-shell USER ROWS COLS` ([`auth/cmd/vks-terminal-shell`](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/auth/cmd/vks-terminal-shell/main.go), in vks-terminal-toolbox):
   no script, and nothing in the exec address but the name and the size. The page first asks the
   pod once whether it has the program (`vks-terminal-shell --version`); a toolbox from before it
   gets the script that did the same job, with `ps`, `setsid` and `stty`. VKS Terminal for vCenter
@@ -155,12 +156,12 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
 A login shell first shows `toolbox info --brief`: the cluster, its vSphere Namespace and
 Kubernetes version, when the toolbox ends by itself (if it does), and a pointer to `toolbox info`,
 which describes the toolbox as YAML or JSON: the cluster, kubectl's contexts, and the CLIs with
-their versions ([toolbox info](toolbox.md#toolbox-info)).
+their versions ([toolbox info](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/docs/toolbox.md#toolbox-info)).
 
 ## Uploads
 
 **Upload files**, or files dropped on the terminal, go to `vks-terminal-files put`
-([`auth/cmd/vks-terminal-files`](../auth/cmd/vks-terminal-files/main.go)) over an exec websocket of
+([`auth/cmd/vks-terminal-files`](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/auth/cmd/vks-terminal-files/main.go), in vks-terminal-toolbox) over an exec websocket of
 its own, as the user, like every other command the page runs. The page first checks the pod again
 (`ToolboxPod.verify`, as before it passes the session token), so a pod someone else made never
 gets a file, and asks the pod once whether it has the program (`vks-terminal-files --version`).
@@ -248,12 +249,12 @@ certificate are valid, printing neither.
 
 ## What the page and the image expect of each other
 
-One VKS Terminal version fixes all of this ([Versions](../README.md#versions)); it may change
-between versions.
+One VKS Terminal version, with the toolbox images it pins, fixes all of this
+([Versions](../README.md#versions)); it may change between versions.
 
 | What | The contract |
 | --- | --- |
-| Image | `<imageRepository>:<Kubernetes minor>-<VKS Terminal version>` |
+| Image | `<imageRepository>@<digest>`, the digest `toolbox-images.json` pins for the cluster's Kubernetes minor version (the toolbox's tag for it is `<Kubernetes minor>-<toolbox version>`) |
 | Settings | `/opt/vks-terminal/vks-terminal.env` (`$VKS_TERMINAL_ENV`), from the page's ConfigMap: `KEY='value'` lines, read and never run, values only of `A-Z a-z 0-9 . _ : / @ + -` |
 | Settings keys | `VCFA_URL` (https), `ORG`, `PROJECT`, `NAMESPACE`, `NAMESPACE_ENDPOINT` (`/proxy/k8s/namespaces/…`), `CLUSTER`, `CLUSTER_UID`, `CLUSTER_SERVER` (https); optional `PINNIPED_AUTHENTICATOR` (default `tm-vks-jwt-authenticator`) |
 | CAs | `ca.crt` (VCF Automation's, optional) and `cluster-ca.crt` next to the settings |

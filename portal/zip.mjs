@@ -13,7 +13,7 @@ const fail = (message) => {
   process.exit(1);
 };
 
-// VKS Terminal's version (../VERSION): the plugin's, and the tag of the toolbox images it asks for.
+// VKS Terminal's version (../VERSION): the plugin's.
 const version = readFileSync(here('../VERSION'), 'utf8').trim();
 for (const p of ['package.json', 'package-lock.json', 'public/manifest.json']) {
   if (json(p).version !== version) {
