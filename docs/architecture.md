@@ -28,7 +28,10 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
    pod's settings. The image is in the add-on's `imageRepository`, by the digest the plugin was
    built with for the cluster's Kubernetes minor version
    ([toolbox-images.json](../toolbox-images.json)): `spec.topology.version` `v1.36.6+vmware.2`
-   gives the image pinned for `1.36`, as `<imageRepository>@sha256:...`.
+   gives the image pinned for `1.36`, as `<imageRepository>@sha256:...`. If the provider installed
+   the plugin with an image of their own (`plugin --toolbox-image`, in the plugin's
+   `assets/config.json` as `toolboxImage`), every toolbox runs that image instead, as it is named:
+   whatever the cluster's Kubernetes version, the add-on's repository and a private registry.
 3. **The pod starts.** `toolbox start`, the image's command, checks the writable volumes, writes the
    CA bundle (the image's public CAs plus `ca.crt`) and runs `vks-terminal-auth setup`, which
    writes the kubectl contexts. It then prints `vks-terminal: ready`, or, if a volume is not
@@ -56,7 +59,7 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
 - **Checked before it gets the session.** Whoever creates a pod sets its name and annotation, so
   neither proves the pod is the user's toolbox. Before it passes the session token, each time, the
   page checks the pod is the one it checked when the toolbox became ready (the same UID), runs this
-  version's image (by digest, in a release), has one container with the image's own command, no
+  version's image (by digest, in a release) or the provider's own (by digest, always), has one container with the image's own command, no
   environment, hooks, other containers, other volumes or service account token, has its state
   volume in memory, and that its ConfigMap holds the settings the page gave it. A pod that fails
   any of these gets nothing; **Recreate toolbox** replaces it. That includes a pod an earlier
@@ -96,7 +99,7 @@ what the parts expect of each other. To set VKS Terminal up or change a part, st
 - **Part of the cluster.** Deleting the cluster deletes the pod.
 - **Kept when it is out of date.** A pod made by an earlier VKS Terminal version, or that runs
   another image than the page would start now (the cluster moved to another Kubernetes minor
-  version, or the plugin to another registry), keeps running with the user's files and shell. The
+  version, or the plugin to another registry or to another toolbox image of the provider's own), keeps running with the user's files and shell. The
   page never replaces it by itself: the cluster list marks it "out of date", and **Recreate
   toolbox** updates it. Until then, one that fails the check above gets no session, and the
   terminal says why.
@@ -258,7 +261,7 @@ up to 0.13.1).
 
 | What | The contract |
 | --- | --- |
-| Image | `<imageRepository>@<digest>`, the digest `toolbox-images.json` pins for the cluster's Kubernetes minor version (the toolbox's tag for it is `<Kubernetes minor>-<toolbox version>`) |
+| Image | `<imageRepository>@<digest>`, the digest `toolbox-images.json` pins for the cluster's Kubernetes minor version (the toolbox's tag for it is `<Kubernetes minor>-<toolbox version>`). Or the provider's own, `toolboxImage` in the plugin's settings: one image for every cluster, named by its digest, which has to keep a contract this version runs ([Build your own toolbox image](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/docs/build-your-own.md)) |
 | Settings | `/opt/vks-terminal/vks-terminal.env` (`$VKS_TERMINAL_ENV`), from the page's ConfigMap: `KEY='value'` lines, read and never run, values only of `A-Z a-z 0-9 . _ : / @ + -` |
 | Settings keys | `VCFA_URL` (https), `ORG`, `PROJECT`, `NAMESPACE`, `NAMESPACE_ENDPOINT` (`/proxy/k8s/namespaces/…`), `CLUSTER`, `CLUSTER_UID`, `CLUSTER_SERVER` (https); optional `PINNIPED_AUTHENTICATOR` (default `tm-vks-jwt-authenticator`) |
 | CAs | `ca.crt` (VCF Automation's, optional) and `cluster-ca.crt` next to the settings |

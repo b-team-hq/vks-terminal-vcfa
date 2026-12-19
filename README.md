@@ -160,6 +160,15 @@ add-on names: `vks-terminal@sha256:...`, never a tag. What the plugin and an ima
 other can change between versions ([the contract](docs/architecture.md#what-the-page-and-the-image-expect-of-each-other)),
 so a version of VKS Terminal runs only the images it pins.
 
+A provider can run a toolbox image of their own in place of those: `plugin --toolbox-image
+registry.example.com/path@sha256:...` installs the plugin so that every toolbox pod runs that one
+image, named by its digest. The image has to keep the toolbox contract, which
+[Build your own toolbox image](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/docs/build-your-own.md) covers: how to build one, how to
+check it before anyone uses it, and what the Supervisor needs to pull it. The page reads the
+contract number the image prints when a pod starts, and gives no session to one it does not know.
+Pass `--toolbox-image` on every install of the plugin: an install without it goes back to the
+images of that release.
+
 To move to a newer toolbox, change `toolbox-images.json` in a pull request, to the version and the
 digests that toolbox's release names. CI checks that the registry has each image under its digest,
 and the page's tests run against the plugin built with them. Users get the new images with the next

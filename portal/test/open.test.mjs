@@ -62,6 +62,104 @@ test('the page starts the toolbox by digest, from a private registry too', async
   );
 });
 
+/** A toolbox image of the provider's own, as the installer's --toolbox-image puts it in config.json. */
+const OWN = `registry.example.com/tools/toolbox@sha256:${'b'.repeat(64)}`;
+
+test('a config.json whose toolbox image is not named by its digest says so and makes no pod', async (t) => {
+  for (const toolboxImage of [
+    'registry.example.com/tools/toolbox:1.0',
+    'registry.example.com/tools/toolbox',
+    `registry.example.com/tools/toolbox:1.0@sha256:${'b'.repeat(64)}`,
+    `toolbox@sha256:${'b'.repeat(64)}`,
+    `registry.example.com/tools/toolbox@sha256:${'b'.repeat(63)}`,
+    `https://registry.example.com/tools/toolbox@sha256:${'b'.repeat(64)}`,
+    `registry.example.com/tools/toolbox@sha256:${'b'.repeat(64)} --privileged`,
+  ]) {
+    const s = await portal(t, { config: { toolboxImage } });
+    await openFails(
+      s,
+      `The plugin's config.json names a toolbox image that is not named by its digest (${toolboxImage}).`,
+    );
+    assert.equal(s.pod, undefined, toolboxImage);
+  }
+});
+
+test("with a toolbox image of the provider's own, every toolbox runs it as it is named", async (t) => {
+  let s = await portal(t, { config: { toolboxImage: OWN } });
+  s.log = 'vks-terminal: contract 1\nvks-terminal: ready\n';
+  let page = await s.open();
+  await signedIn(s, page);
+  assert.equal(s.pod.spec.containers[0].image, OWN);
+  // A private registry does not move it, and neither does the add-on's repository.
+  s = await portal(t, {
+    config: { toolboxImage: OWN, registry: 'registry.example.com/mirror' },
+    addon: { imageRepository: 'ghcr.io/other/place' },
+  });
+  page = await s.open();
+  await signedIn(s, page);
+  assert.equal(s.pod.spec.containers[0].image, OWN);
+  // A cluster on a Kubernetes version this version has no image for gets it too.
+  s = await portal(t, { config: { toolboxImage: OWN }, version: 'v1.35.4' });
+  page = await s.open();
+  await signedIn(s, page);
+  assert.equal(s.pod.spec.containers[0].image, OWN);
+});
+
+test("a toolbox image of the provider's own that keeps a newer contract gets no session", async (t) => {
+  const s = await portal(t, { config: { toolboxImage: OWN } });
+  s.log = 'vks-terminal: contract 2\nvks-terminal: ready\n';
+  await openFails(s, 'The toolbox image keeps toolbox contract 2, which is newer');
+  assert.equal(s.pod.spec.containers[0].image, OWN);
+  assert.deepEqual(s.ran, []);
+});
+
+test("a toolbox image of the provider's own that cannot be pulled says whose it is", async (t) => {
+  const s = await portal(t, { config: { toolboxImage: OWN } });
+  s.created = (pod) => {
+    pod.status = {
+      phase: 'Pending',
+      containerStatuses: [{ ready: false, state: { waiting: { reason: 'ErrImagePull' } } }],
+    };
+  };
+  const page = await openFails(s, 'cannot start');
+  await says(
+    page,
+    `The toolbox image cannot be pulled: ${OWN} is your provider's own, and the Supervisor must be able to pull it without a pull secret; ask whoever manages VKS Terminal.`,
+  );
+  assert.deepEqual(s.ran, []);
+});
+
+test("a toolbox of another image than the provider's own gets no session until it is recreated", async (t) => {
+  // The plugin was installed again, now with an image of the provider's own: the pod it made
+  // before runs this version's image.
+  let own = false;
+  const s = await portal(t);
+  s.answer = (path) => (own && path.endsWith('config.json') ? [{ toolboxImage: OWN }] : undefined);
+  await s.open();
+  const before = s.pod;
+  const tokens = s.tokens.length;
+  own = true;
+  const page = await s.tab();
+  const cell = page.locator('tbody tr').filter({ hasText: 'c1' }).locator('td').nth(6);
+  await until(async () => (await cell.innerText()).includes('(out of date)'), 'out of date');
+  assert.equal(
+    await cell.getAttribute('title'),
+    `Out of date: it runs image ghcr.io/example/vks-terminal/vks-terminal@${DIGEST}, and the current one is ${OWN}. ` +
+      'Open the terminal and Recreate toolbox to update it (its files and shell are lost).',
+  );
+  await button(page, 'Open terminal').click();
+  await says(
+    page,
+    `is not the toolbox VKS Terminal makes (it runs image ghcr.io/example/vks-terminal/vks-terminal@${DIGEST}, not ${OWN}), so it does not get your session.`,
+  );
+  assert.equal(s.pod, before, 'kept until the user recreates it');
+  assert.equal(s.tokens.length, tokens, 'no session for a pod of another image');
+  await button(page, 'Recreate toolbox').click();
+  await until(() => s.pod && s.pod !== before, 'a new pod');
+  await signedIn(s, page);
+  assert.equal(s.pod.spec.containers[0].image, OWN);
+});
+
 test('a cluster that lost its control plane since the list says so', async (t) => {
   const s = await portal(t);
   s.answer = (path) =>

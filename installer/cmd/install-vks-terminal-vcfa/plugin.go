@@ -31,8 +31,9 @@ import (
 
 // plugin installs the VKS Terminal portal plugin in VCF Automation and publishes it to
 // organizations, as a provider administrator. It adds this environment's settings to the plugin
-// first (assets/config.json: the CA, the address toolbox pods reach VCF Automation at, and the
-// private registry, if any, they pull their image from), and replaces an installed VKS Terminal.
+// first (assets/config.json: the CA, the address toolbox pods reach VCF Automation at, the private
+// registry, if any, they pull their image from, and the image they run, if not this release's),
+// and replaces an installed VKS Terminal.
 //
 // The provider API token is exchanged for a short-lived access token, which this ends when it
 // ends, however it ends.
@@ -50,6 +51,11 @@ const pluginUsage = `usage: install-vks-terminal-vcfa plugin [options] [--org OR
   --registry REGISTRY   a private registry with a copy of this release (see docs/air-gap.md), such
                         as registry.example.com: toolbox pods pull ghcr.io/<owner>/<path> from
                         REGISTRY/<path> instead, by the same digest (default: ghcr.io)
+  --toolbox-image IMAGE every toolbox pod runs IMAGE, an image of your own that keeps the toolbox
+                        contract (vks-terminal-toolbox's docs/build-your-own.md), named by digest
+                        as registry.example.com/path@sha256:..., and pulled as given, whatever
+                        --registry says. Pass it on every install: one without it goes back to
+                        this release's toolbox images (default: this release's)
   --resolve HOST:443:IP connect to IP for HOST, for a name this machine cannot resolve
   --files DIR           the plugin zip, vks-terminal-VERSION.zip, from DIR (default: this
                         release's, checked against its SHA256SUMS; not with --remove)
@@ -84,6 +90,7 @@ var (
 // pluginOptions is what plugin's command line asks for.
 type pluginOptions struct {
 	vcfa, ca, podVcfa, registry string
+	toolboxImage                string // --toolbox-image: the image every toolbox pod runs
 	files                       string // --files: the folder the plugin zip is in
 	orgs, resolves              []string
 	allOrgs, remove, status     bool
@@ -109,6 +116,8 @@ func parsePlugin(args []string) (*pluginOptions, error) {
 			into = &o.podVcfa
 		case "--registry":
 			into = &o.registry
+		case "--toolbox-image":
+			into = &o.toolboxImage
 		case "--files":
 			into = &o.files
 		case "--org", "--resolve":
@@ -159,6 +168,9 @@ func parsePlugin(args []string) (*pluginOptions, error) {
 	}
 	if o.status && (o.remove || len(o.orgs) > 0 || o.allOrgs || o.files != "") {
 		return nil, errors.New("--status shows the plugin VCF Automation has, and takes no --remove, --org, --all-orgs or --files")
+	}
+	if o.toolboxImage != "" && (o.remove || o.status) {
+		return nil, errors.New("--toolbox-image is the image an installed plugin starts, and goes with an install: not with --remove or --status. Nothing changed.")
 	}
 	return o, nil
 }
@@ -280,6 +292,12 @@ func (p *plugin) check() error {
 	}
 	if o.registry != "" && !registryName.MatchString(o.registry) {
 		return errors.New("--registry must look like registry.example.com[:port][/path], in lower case")
+	}
+	if o.toolboxImage != "" && !imageByDigest.MatchString(o.toolboxImage) {
+		// The page gives the pod of this image each user's session, so a tag, which whoever can
+		// push to the registry can move, does not name it.
+		return fmt.Errorf("--toolbox-image %s is not an image named by its digest: users' sessions go into pods of this image, "+
+			"so pass it as registry.example.com[:port]/path@sha256:DIGEST, in lower case and without a tag. Nothing changed.", o.toolboxImage)
 	}
 	return nil
 }
@@ -669,7 +687,7 @@ func (p *plugin) show(to report, all []installed) {
 	if len(all) > 1 {
 		to.Note("More than one %s is registered: an install replaces them all with one", name)
 	}
-	to.Note("Not read: this environment's settings inside the plugin (the CA, the address and the registry for toolbox pods)")
+	to.Note("Not read: this environment's settings inside the plugin (the CA, the address and the registry for toolbox pods, and a --toolbox-image)")
 }
 
 // status shows what VCF Automation has of the plugin, on standard output, and changes nothing.
@@ -836,6 +854,19 @@ func (p *plugin) change(ctx context.Context) error {
 		if len(ids) > 0 {
 			question = fmt.Sprintf("Replace %s %s in VCF Automation %s with %s, published to %s?", name, old, p.o.vcfa, newVersion, who)
 		}
+		// Which image the toolbox pods run is said before the question: the settings of the plugin
+		// that is replaced are not read, so nothing else would say that an install without
+		// --toolbox-image leaves a custom image behind.
+		switch {
+		case p.o.toolboxImage != "":
+			p.con.Note("Toolbox pods will run %s, not this release's toolbox images: the toolbox contract it keeps is checked when a pod starts", p.o.toolboxImage)
+			if p.o.registry != "" {
+				p.con.Note("--registry %s does not change that image: it is pulled as given", p.o.registry)
+			}
+		case len(ids) > 0:
+			p.con.Note("Toolbox pods will run this release's toolbox images. If the plugin that is replaced was installed with --toolbox-image, " +
+				"pass it again to keep that image: this does not read the settings of the plugin it replaces")
+		}
 		if err := ask(question); err != nil {
 			return err
 		}
@@ -845,7 +876,7 @@ func (p *plugin) change(ctx context.Context) error {
 	var prepared []byte
 	if !p.o.remove {
 		var err error
-		if prepared, err = withSettings(p.zip, settings{p.o.podVcfa, p.o.caText, p.o.registry}); err != nil {
+		if prepared, err = withSettings(p.zip, settings{p.o.podVcfa, p.o.caText, p.o.registry, p.o.toolboxImage}); err != nil {
 			return errors.New("could not add the settings to the plugin zip. Nothing changed.")
 		}
 		manifest, _ := inZip(prepared, "manifest.json")
@@ -1014,12 +1045,14 @@ func uploadAddress(header http.Header) string {
 // --- This environment's settings, in the plugin ----------------------------------------------------------
 
 // settings is what the page reads from assets/config.json: the address toolbox pods reach VCF
-// Automation at, the CA that signs its certificate, and the private registry pods pull their image
-// from. One that is empty is left out.
+// Automation at, the CA that signs its certificate, the private registry pods pull their image
+// from, and the image every toolbox pod runs in place of the release's. One that is empty is left
+// out.
 type settings struct {
-	VcfaURL  string `json:"vcfaUrl,omitempty"`
-	CA       string `json:"ca,omitempty"`
-	Registry string `json:"registry,omitempty"`
+	VcfaURL      string `json:"vcfaUrl,omitempty"`
+	CA           string `json:"ca,omitempty"`
+	Registry     string `json:"registry,omitempty"`
+	ToolboxImage string `json:"toolboxImage,omitempty"`
 }
 
 // withSettings is the plugin zip with the settings in it, in place of any it had. Every other file

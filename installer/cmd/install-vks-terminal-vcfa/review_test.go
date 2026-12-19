@@ -757,3 +757,61 @@ func TestReviewPluginDowngrade(t *testing.T) {
 		}
 	}
 }
+
+// Before the question, an install says which image the toolbox pods will run: it does not read the
+// settings of the plugin it replaces, so nothing else would say that a custom image is left behind.
+func TestPluginSaysTheToolboxImage(t *testing.T) {
+	image := "registry.example.com/tools/toolbox@sha256:" + strings.Repeat("a", 64)
+	for _, c := range []struct {
+		name, installed, image, registry string
+		want, wantNot                    []string
+	}{
+		{name: "a first install of the release's images", wantNot: []string{"Toolbox pods will run"}},
+		{name: "a first install of a custom image", image: image,
+			want:    []string{"Toolbox pods will run " + image + ", not this release's toolbox images"},
+			wantNot: []string{"--registry", "pass it again"}},
+		{name: "a custom image and a registry", image: image, registry: "mirror.example.com",
+			want: []string{"Toolbox pods will run " + image, "--registry mirror.example.com does not change that image: it is pulled as given"}},
+		{name: "an upgrade without the option", installed: "0.13.1",
+			want:    []string{"Toolbox pods will run this release's toolbox images. If the plugin that is replaced was installed with --toolbox-image, pass it again to keep that image"},
+			wantNot: []string{image}},
+		{name: "an upgrade with it", installed: "0.13.1", image: image,
+			want: []string{"Toolbox pods will run " + image}, wantNot: []string{"pass it again"}},
+	} {
+		var said bytes.Buffer
+		var changes []string
+		client := answering(func(r *http.Request) (int, string) {
+			if r.Method == http.MethodGet {
+				if c.installed == "" {
+					return 200, `[]`
+				}
+				return 200, `[{"pluginName":"VKS Terminal","vendor":"vks-terminal","id":"urn:vcloud:uiPlugin:there","version":"` + c.installed + `"}]`
+			}
+			if len(changes) == 0 && len(c.want) > 0 && !strings.Contains(said.String(), c.want[0]) {
+				t.Errorf("%s: the first change came before the image was said: %q", c.name, said.String())
+			}
+			changes = append(changes, r.Method+" "+r.URL.Path)
+			return 409, "{}"
+		})
+		tool := quiet()
+		tool.con = newConsole(&said)
+		manifest := `{"name":"VKS Terminal","vendor":"vks-terminal","version":"0.14.0"}`
+		p := &plugin{tool: tool, o: &pluginOptions{vcfa: "https://portal.invalid", allOrgs: true, toolboxImage: c.image, registry: c.registry},
+			client: client, zip: zipped(t, manifest), manifest: map[string]any{"name": "VKS Terminal", "vendor": "vks-terminal", "version": "0.14.0"}}
+		p.con.Yes = true
+		_ = p.change(context.Background()) // it ends at the first change, which the stand-in refuses
+		if len(changes) == 0 {
+			t.Errorf("%s: nothing was changed, so the question was not reached: %q", c.name, said.String())
+		}
+		for _, want := range c.want {
+			if !strings.Contains(said.String(), want) {
+				t.Errorf("%s: said %q, which lacks %q", c.name, said.String(), want)
+			}
+		}
+		for _, not := range c.wantNot {
+			if strings.Contains(said.String(), not) {
+				t.Errorf("%s: said %q, which has %q", c.name, said.String(), not)
+			}
+		}
+	}
+}
