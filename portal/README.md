@@ -125,7 +125,7 @@ environment.
 | --- | --- | --- |
 | The terminal fails with HTTP 404 after you signed in to the provider portal or another organization | The terminal is authenticated by the `vcloud_jwt` cookie, and every sign-in on the same VCF Automation address replaces it | Sign in to this organization again. Use a separate browser profile for the provider portal. |
 | After a reload on this page, Build & Deploy > Services shows only the vSphere Namespace selector and Overview | The portal lists a vSphere Namespace's services only after one of its own pages has loaded them (VCF Automation 9.1.2); a plugin cannot | Open Overview, or choose a vSphere Namespace in the selector |
-| The toolbox image cannot be pulled | The add-on's repository has no image for the cluster's Kubernetes minor version and this plugin's version | Publish that release's images to the repository the add-on names, or install the plugin of the version the images have |
+| The toolbox image cannot be pulled | The add-on's repository lacks the image this plugin starts for the cluster's Kubernetes minor version (the cluster list's add-on cell shows it, by digest) | Copy the release to the registry the add-on names ([docs/air-gap.md](../docs/air-gap.md)), or point the plugin at the registry that has it |
 | A warning under the bar that the pod refused the session token | The toolbox could not save it; a toolbox from an earlier VKS Terminal version may not take it | **Recreate toolbox** |
 
 ## Files
@@ -147,7 +147,7 @@ environment.
 | `src/app/toolbox-objects.ts` | What a toolbox pod is: its name, image, labels, pod and ConfigMap objects, and its state |
 | `src/app/toolbox-pod.ts` | The user's toolbox pod: created, waited for, replaced, removed |
 | `src/app/vcfa.ts` | The API calls, as the signed-in user |
-| `src/app/version.ts` | The plugin's version, which the image tag carries |
+| `src/app/version.ts` | The plugin's version, and the digests of the toolbox images it starts ([toolbox-images.json](../toolbox-images.json)) |
 | `src/main.ts`, `src/index.html` | Unused, but Angular's builder needs them |
 | `src/plugin.ts` | What the portal loads (`"exposes": "Navigation"`): the page's component and its route |
 | `test/` | Tests of the page in Chrome: a made-up portal, VCF Automation and toolbox pod |

@@ -208,7 +208,10 @@ export class ExecSession {
   }
 }
 
-/** An upload's header, the first line vks-terminal-files put reads (auth/internal/upload). */
+/**
+ * An upload's header, the first line vks-terminal-files put reads (vks-terminal-toolbox's
+ * auth/internal/upload).
+ */
 export interface UploadHeader {
   /** The folder, relative to the home folder ('' for the home folder itself). */
   dir: string;

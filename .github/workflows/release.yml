@@ -1,33 +1,31 @@
 # Releases VKS Terminal when a tag v<version> is pushed, <version> being VERSION on a commit in main.
-# Every part carries that one version, and the one tag releases them all.
+# Every part in this repository carries that one version, and the one tag releases them all. The
+# toolbox images and vks-terminal-auth are not built here: vks-terminal-toolbox builds, tests and
+# publishes them under its own version, and toolbox-images.json pins the ones this version starts,
+# each by its digest.
 #
-# Jobs that build run third-party code (Go, aqua's CLIs, npm packages and their build tools), so
-# they get a read-only token and log in nowhere. Only the two publish jobs can write, and they run
-# nothing but podman, skopeo, the Carvel tools (checked by SHA-256), jq and gh, on what the build jobs
-# saved (they do not run the installers):
-#   check           read-only: the tag, VERSION and whether this is the first release. It runs in
-#                   the GitHub environment "release", so a reviewer set there approves the run
-#                   before anything builds.
-#   auth            read-only: vks-terminal-auth checked and built; its image and archive saved
-#   installer       read-only: install-vks-terminal-vcfa checked and built for every system;
-#                   the five files saved
-#   image           read-only: vks-terminal:<minor>-<version>, one per Kubernetes minor version, each
-#                   built with vks-terminal-auth from this commit (its build is reproducible),
-#                   tested and saved
-#   publish-images  packages: write. Pushes vks-terminal-auth and the toolbox images, and reads
-#                   their digests
-#   portal          read-only: vks-terminal-<version>.zip, which starts the images of its own version
-#                   by digest
-#   publish         contents: write, packages: write. The add-on's <version> in the catalog (tags
-#                   <version> and stable), addonrepository.yaml and supervisor-service.yaml; the
-#                   release bundle vks-terminal/release:<version>, an imgpkg bundle of the GitHub
-#                   release's files whose ImagesLock lists every image and the catalog by digest, for
-#                   a private registry (docs/air-gap.md); and last the GitHub release, with the zip,
-#                   the installers the installer job made (one for each system, each of this
-#                   version, so that it downloads this release's files), addonrepository.yaml,
-#                   supervisor-service.yaml, vks-terminal-auth's archive and their SHA256SUMS.
-# The add-on goes into the catalog only once every image has passed and the portal has built. A
-# version with a GitHub release is not released again; a run that failed before it can be run again.
+# Jobs that build run third-party code (Go, npm packages and their build tools), so they get a
+# read-only token and log in nowhere. Only the publish job can write, and it runs nothing but the
+# Carvel tools (checked by SHA-256), jq and gh, on what the build jobs saved (it does not run the
+# installers):
+#   check      read-only: the tag, VERSION, whether this is the first release, and
+#              toolbox-images.json: that the registry has every image it pins, under the digest it
+#              names. It runs in the GitHub environment "release", so a reviewer set there approves
+#              the run before anything builds.
+#   installer  read-only: install-vks-terminal-vcfa checked and built for every system; the five
+#              files saved
+#   portal     read-only: vks-terminal-<version>.zip, which starts the pinned images by digest
+#   publish    contents: write, packages: write. The add-on's <version> in the catalog (tags
+#              <version> and stable), addonrepository.yaml and supervisor-service.yaml; the release
+#              bundle vks-terminal/release:<version>, an imgpkg bundle of the GitHub release's files
+#              whose ImagesLock lists every pinned image and the catalog by digest, for a private
+#              registry (docs/air-gap.md); and last the GitHub release, with the zip, the installers
+#              the installer job made (one for each system, each of this version, so that it
+#              downloads this release's files), addonrepository.yaml, supervisor-service.yaml and
+#              their SHA256SUMS.
+# The add-on goes into the catalog only once the pinned images are known to be there and the portal
+# has built. A version with a GitHub release is not released again; a run that failed before it can
+# be run again.
 name: Release
 
 on:
@@ -72,7 +70,9 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
       first: ${{ steps.check.outputs.first }}
-      kubernetes: ${{ steps.check.outputs.kubernetes }}
+      toolbox: ${{ steps.check.outputs.toolbox }}
+      digests: ${{ steps.check.outputs.digests }}
+      auth: ${{ steps.check.outputs.auth }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,39 +96,16 @@ jobs:
           released=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName \
             --jq '[.[] | select(.tagName | test("^v[0-9]"))] | length')
           first=; [ "$released" = 0 ] && first=yes
+          # The toolbox images this version starts: each is in the registry, under the digest the
+          # file names (read without logging in: the images are public).
+          .github/scripts/check-toolbox-images "$REPOSITORY" "$AUTH"
           {
             echo "version=$version"
             echo "first=$first"
-            echo "kubernetes=$(find image/clis -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -printf '%f\n' | sort -V |
-              jq -Rcs 'split("\n") | map(select(. != ""))')"
+            echo "toolbox=$(jq -r .version toolbox-images.json)"
+            echo "digests=$(jq -c .images toolbox-images.json)"
+            echo "auth=$AUTH@$(jq -r .auth toolbox-images.json)"
           } | tee -a "$GITHUB_OUTPUT"
-
-  auth:
-    name: vks-terminal-auth
-    needs: check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    env:
-      VERSION: ${{ needs.check.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check (gofmt, vet, tests) and build vks-terminal-auth
-        run: make -C auth
-      - name: Save the image with the archive
-        run: podman save --format oci-archive -o auth/dist/image.tar "vks-terminal-auth:$VERSION"
-      - name: Keep them for the publish jobs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: vks-terminal-auth
-          path: |
-            auth/dist/vks-terminal-auth_*.tar.gz
-            auth/dist/image.tar
-          if-no-files-found: error
-          retention-days: 1
 
   installer:
     name: install-vks-terminal-vcfa
@@ -155,120 +132,14 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  image:
-    name: image (${{ matrix.kubernetes }})
-    needs: check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    strategy:
-      matrix:
-        kubernetes: ${{ fromJSON(needs.check.outputs.kubernetes) }}
-    env:
-      KUBERNETES: ${{ matrix.kubernetes }}
-      VERSION: ${{ needs.check.outputs.version }}
-    steps:
-      # As in CI: the build needs more room than a runner has free.
-      - name: Make room on the runner
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # vks-terminal-auth's build is reproducible, so this one is the binary the auth job publishes.
-      - name: Build vks-terminal-auth, then the image with it
-        run: make -C image REPOSITORY="$REPOSITORY" KUBERNETES="$KUBERNETES"
-      - name: Test the image
-        run: make -C image test REPOSITORY="$REPOSITORY" KUBERNETES="$KUBERNETES"
-      - name: Save it
-        run: |
-          mkdir -p "$RUNNER_TEMP/image"
-          podman save --format oci-archive -o "$RUNNER_TEMP/image/$KUBERNETES.tar" "$REPOSITORY:$KUBERNETES-$VERSION"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: image-${{ matrix.kubernetes }}
-          path: ${{ runner.temp }}/image/${{ matrix.kubernetes }}.tar
-          if-no-files-found: error
-          retention-days: 1
-
-  publish-images:
-    name: Publish the images
-    needs: [check, auth, image]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      packages: write # vks-terminal-auth and the toolbox images
-      id-token: write # their provenance attestations
-      attestations: write
-    outputs:
-      auth: ${{ steps.publish.outputs.auth }}
-      digests: ${{ steps.publish.outputs.digests }}
-    env:
-      VERSION: ${{ needs.check.outputs.version }}
-      KUBERNETES: ${{ needs.check.outputs.kubernetes }}
-    steps:
-      - name: Make room on the runner
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
-          df -h /
-      # No checkout: this job runs nothing from the repository.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: vks-terminal-auth
-          path: ${{ runner.temp }}/auth
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: image-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/images
-      - name: Push them, and read their digests
-        id: publish
-        env:
-          TOKEN: ${{ github.token }}
-        run: |
-          fail() { echo "::error::$*"; exit 1; }
-          podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
-          podman load -q -i "$RUNNER_TEMP/auth/image.tar"
-          podman image exists "vks-terminal-auth:$VERSION" || fail "the auth job saved no vks-terminal-auth:$VERSION"
-          podman push --digestfile "$RUNNER_TEMP/digest-auth" "vks-terminal-auth:$VERSION" "docker://$AUTH:$VERSION"
-          echo "auth=$AUTH@$(cat "$RUNNER_TEMP/digest-auth")" | tee -a "$GITHUB_OUTPUT"
-          digests='{}'
-          for k in $(jq -r '.[]' <<<"$KUBERNETES"); do
-            image=$REPOSITORY:$k-$VERSION
-            podman load -q -i "$RUNNER_TEMP/images/$k.tar"
-            podman image exists "$image" || fail "the image job saved no $image"
-            podman push --digestfile "$RUNNER_TEMP/digest" "$image" "docker://$image"
-            d=$(cat "$RUNNER_TEMP/digest")
-            [[ $d =~ ^sha256:[0-9a-f]{64}$ ]] || fail "no digest for $image"
-            digests=$(jq -c --arg k "$k" --arg d "$d" '. + {($k): $d}' <<<"$digests")
-          done
-          podman logout ghcr.io
-          echo "digests=$digests" | tee -a "$GITHUB_OUTPUT"
-          # Every image just pushed, by digest, for their attestations.
-          {
-            echo "$(cut -d: -f2 "$RUNNER_TEMP/digest-auth")  $AUTH:$VERSION"
-            jq -r --arg r "$REPOSITORY" --arg v "$VERSION" 'to_entries[] | "\(.value | sub("^sha256:"; ""))  \($r):\(.key)-\($v)"' <<<"$digests"
-          } > "$RUNNER_TEMP/subjects"
-          cat "$RUNNER_TEMP/subjects"
-      # GitHub's provenance attestations: gh attestation verify oci://IMAGE@DIGEST --repo OWNER/REPO
-      # shows that this workflow published it, from this tag.
-      - name: Attest the images
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-checksums: ${{ runner.temp }}/subjects
-
   portal:
     name: Portal plugin
-    needs: [check, publish-images]
+    needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
     env:
-      # The digest of each toolbox image just published: the portal starts them by it.
-      TOOLBOX_DIGESTS: ${{ needs.publish-images.outputs.digests }}
       VERSION: ${{ needs.check.outputs.version }}
     defaults:
       run:
@@ -277,6 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The build reads toolbox-images.json: the portal starts each pinned image by its digest.
       # No npm cache: a release installs exactly what package-lock.json pins, from the registry.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -295,7 +167,7 @@ jobs:
 
   publish:
     name: Add-on, release bundle and the GitHub release
-    needs: [check, installer, publish-images, portal]
+    needs: [check, installer, portal]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -306,9 +178,11 @@ jobs:
     env:
       VERSION: ${{ needs.check.outputs.version }}
       FIRST: ${{ needs.check.outputs.first }}
-      KUBERNETES: ${{ needs.check.outputs.kubernetes }}
-      AUTH_IMAGE: ${{ needs.publish-images.outputs.auth }}
-      TOOLBOX_DIGESTS: ${{ needs.publish-images.outputs.digests }}
+      # toolbox-images.json, as the check job read it: the toolbox's version, each image's digest
+      # by Kubernetes minor version, and vks-terminal-auth's image.
+      TOOLBOX: ${{ needs.check.outputs.toolbox }}
+      TOOLBOX_DIGESTS: ${{ needs.check.outputs.digests }}
+      AUTH_IMAGE: ${{ needs.check.outputs.auth }}
     steps:
       # The repository's own files only: the add-on's templates and Makefile.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -317,12 +191,10 @@ jobs:
       - name: Install ytt, kbld, imgpkg and kctrl
         uses: ./.github/actions/carvel
       - name: Log in to ghcr.io
-        # imgpkg and kctrl read the Docker client's login; skopeo reads its own.
+        # imgpkg and kctrl read the Docker client's login.
         env:
           TOKEN: ${{ github.token }}
-        run: |
-          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
-          skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+        run: docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
       - name: Get the portal plugin
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -342,11 +214,6 @@ jobs:
             make release DOMAIN="$DOMAIN" PULL="$PULL" FIRST="$FIRST"
           fi
           make supervisor DOMAIN="$DOMAIN" PULL="$PULL"
-      - name: Get vks-terminal-auth's archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: vks-terminal-auth
-          path: ${{ runner.temp }}/auth
       - name: Get the installers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -356,15 +223,15 @@ jobs:
         run: |
           dist=$RUNNER_TEMP/release
           mkdir -p "$dist"
-          cp "$RUNNER_TEMP"/auth/vks-terminal-auth_*.tar.gz "$dist/"
           cp "portal/dist/vks-terminal-$VERSION.zip" addon/dist/addonrepository.yaml addon/dist/supervisor-service.yaml "$dist/"
           # The installers the installer job made: each is of this version, so it downloads this
           # release's files when it is given none.
           for file in $INSTALLERS; do cp "$RUNNER_TEMP/installer/$file" "$dist/"; done
           (cd "$dist" && sha256sum -- * > SHA256SUMS)
       # The same files as an imgpkg bundle, with an ImagesLock of every image a private registry
-      # needs, each by digest: the toolbox images, vks-terminal-auth and the add-on catalog (itself a
-      # bundle, which imgpkg copies with it). imgpkg copy takes it all to a tarball or a registry.
+      # needs, each by digest: the pinned toolbox images and vks-terminal-auth (the toolbox's
+      # version in their names) and the add-on catalog (itself a bundle, which imgpkg copies with
+      # it). imgpkg copy takes it all to a tarball or a registry.
       - name: Publish the release bundle
         run: |
           bundle=$RUNNER_TEMP/bundle
@@ -372,12 +239,12 @@ jobs:
           cp "$RUNNER_TEMP/release"/* "$bundle/"
           catalog_digest=$(imgpkg tag resolve -i "$PULL/vks-terminal/catalog:$VERSION" | grep -o 'sha256:[0-9a-f]*' | head -n 1)
           [[ $catalog_digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for the catalog $VERSION"; exit 1; }
-          jq -n --arg repo "$REPOSITORY" --arg version "$VERSION" --argjson digests "$TOOLBOX_DIGESTS" \
+          jq -n --arg repo "$REPOSITORY" --arg version "$VERSION" --arg toolbox "$TOOLBOX" --argjson digests "$TOOLBOX_DIGESTS" \
             --arg auth "$AUTH_IMAGE" --arg catalog "$PULL/vks-terminal/catalog" --arg catalog_digest "$catalog_digest" '
             {apiVersion: "imgpkg.carvel.dev/v1alpha1", kind: "ImagesLock", images: (
               [$digests | to_entries[] | {image: "\($repo)@\(.value)", annotations: {
-                "kbld.carvel.dev/id": "\($repo):\(.key)-\($version)", "vks-terminal/kubernetes": .key}}]
-              + [{image: $auth, annotations: {"kbld.carvel.dev/id": ($auth | sub("@.*"; ":\($version)"))}},
+                "kbld.carvel.dev/id": "\($repo):\(.key)-\($toolbox)", "vks-terminal/kubernetes": .key}}]
+              + [{image: $auth, annotations: {"kbld.carvel.dev/id": ($auth | sub("@.*"; ":\($toolbox)"))}},
                  {image: "\($catalog)@\($catalog_digest)", annotations: {
                    "kbld.carvel.dev/id": "\($catalog):\($version)", "vks-terminal/catalog": "true"}}])}' \
             > "$bundle/.imgpkg/images.yml"
@@ -401,12 +268,11 @@ jobs:
             echo "- **Quickstart:** download the installer for your system (below). A vSphere administrator runs \`install-vks-terminal-vcfa addon\`, and a provider administrator runs \`install-vks-terminal-vcfa plugin\`; each asks for what it needs (see the README). Use one way per Supervisor: \`addon\` refuses a second."
             echo "- **Portal plugin:** \`vks-terminal-$VERSION.zip\`, which \`plugin\` downloads and installs."
             echo "- **Add-on:** package \`vks-terminal.$DOMAIN\` $VERSION in \`$catalog\` ($(imgpkg tag resolve -i "$catalog:$VERSION" | grep -o 'sha256:[0-9a-f]*' | head -n 1)). \`supervisor-service.yaml\` is the Supervisor Service that turns it on for every cluster; \`addonrepository.yaml\` registers the catalog for the per-vSphere-Namespace way. \`addon\` installs either."
-            echo "- **Toolbox images:**"
-            for k in $(jq -r '.[]' <<<"$KUBERNETES"); do
-              echo "  - \`$REPOSITORY:$k-$VERSION\`: \`$(skopeo inspect --format '{{.Digest}}' "docker://$REPOSITORY:$k-$VERSION")\`"
-            done
+            echo "- **Toolbox images:** toolbox $TOOLBOX, whose source is in [vks-terminal-toolbox](https://github.com/$GITHUB_REPOSITORY_OWNER/vks-terminal-toolbox). The plugin starts each by its digest:"
+            jq -r --arg repo "$REPOSITORY" --arg toolbox "$TOOLBOX" \
+              'to_entries[] | "  - `\($repo):\(.key)-\($toolbox)`: `\(.value)`"' <<<"$TOOLBOX_DIGESTS"
             echo "- **For a private registry:** the imgpkg bundle \`$RELEASE_BUNDLE\` holds these files, every image above and the catalog, each by digest. \`imgpkg copy\` takes it to a tarball and on to your registry; docs/air-gap.md has the steps, and \`--registry\` points \`addon\` and \`plugin\` at it."
-            echo "- **vks-terminal-auth**, in every toolbox image: \`$AUTH_IMAGE\`, and its archive \`vks-terminal-auth_${VERSION}_linux_amd64.tar.gz\`."
+            echo "- **vks-terminal-auth**, in every toolbox image: \`$AUTH_IMAGE\`."
             echo
             echo "The installer, \`install-vks-terminal-vcfa\`, is one program for each system, with nothing to install first. On macOS or Linux:"
             echo

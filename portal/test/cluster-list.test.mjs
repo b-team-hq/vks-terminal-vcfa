@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { launch } from './portal.mjs';
+import { DIGEST, launch } from './portal.mjs';
 
 const ORIGIN = 'https://vcfa.test';
 const EP = '/proxy/k8s/namespaces/ns1';
@@ -36,7 +36,7 @@ before(async () => {
     alias: { '@vcfa/container-hooks': here(`${out}/hooks.js`) },
     define: {
       VKS_TERMINAL_VERSION: '"9.9.9"',
-      VKS_TERMINAL_TOOLBOX_DIGESTS: '{}',
+      VKS_TERMINAL_TOOLBOX_DIGESTS: JSON.stringify({ 1.36: DIGEST }),
       __webpack_public_path__: '"/"',
     },
   });
@@ -126,7 +126,7 @@ async function addonCell(
   };
 }
 
-const IMAGE = 'Toolbox image: registry.example.com/mirror/vks-terminal/vks-terminal:1.36-9.9.9';
+const IMAGE = `Toolbox image: registry.example.com/mirror/vks-terminal/vks-terminal@${DIGEST}`;
 const RELEASE = { name: 'vks-terminal.example.com.9.9.9', namespace: 'vmware-system-vks-public' };
 const withReady = (ready, ...others) => ({
   metadata: { name: 'c1-vks-terminal' },
@@ -238,8 +238,8 @@ test("the plugin's settings cannot be read: the image is unknown", async (t) => 
 
 test('without a private registry, the image is where the add-on says', async (t) => {
   const c = await addonCell(t, { config: {}, clusterAddon: withReady({ status: 'True' }) });
-  assert.match(
+  assert.ok(
+    c.title.startsWith(`Toolbox image: ghcr.io/example/vks-terminal/vks-terminal@${DIGEST}\n`),
     c.title,
-    /^Toolbox image: ghcr\.io\/example\/vks-terminal\/vks-terminal:1\.36-9\.9\.9/,
   );
 });

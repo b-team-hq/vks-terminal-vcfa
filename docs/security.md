@@ -120,13 +120,18 @@ changed release. Trusting a release is trusting GitHub and whoever can publish t
 
 ## What the image build checks
 
+The toolbox images are built in [vks-terminal-toolbox](https://github.com/b-team-hq/vks-terminal-toolbox), by its workflows. This repository
+builds none: [toolbox-images.json](../toolbox-images.json) pins, by digest, the ones a version of
+VKS Terminal starts, and CI and each release check that the registry has them under those digests.
+That build checks what it downloads:
+
 | Download | Checked by |
 | --- | --- |
 | aqua | Its SHA-256 |
 | Chisel, and the chisel-releases commit | Chisel's SHA-384, the commit archive's SHA-256 |
 | Each CLI | Its checksum in its set's `aqua-checksums.json` (SHA-256; SHA-512 for yq), and where a project signs its releases, the signature too: Cosign for cmctl, imgpkg, kubectl and yq, SLSA provenance for argocd. Antrea publishes no checksum file; antctl's SHA-256 is the digest GitHub recorded for the uploaded file. |
 | Ubuntu 24.04, the build stages' base | Its digest in the `Containerfile` |
-| vks-terminal-auth | Not downloaded: built from the same commit, in the Go image pinned by its digest in `auth/Makefile`. A release builds it in each image's job; the build is reproducible, so it is the binary the release publishes. |
+| vks-terminal-auth | Not downloaded: built from the same commit of vks-terminal-toolbox, in the Go image pinned by its digest in its `auth/Makefile`. The build is reproducible. |
 
 The Ubuntu packages are not pinned: Chisel takes each from Ubuntu's noble, noble-updates and
 noble-security pockets, so every rebuild picks up Ubuntu's security fixes.
@@ -134,14 +139,17 @@ noble-security pockets, so every rebuild picks up Ubuntu's security fixes.
 ## Building and releasing
 
 - **Nothing that builds can publish.** A release (`.github/workflows/release.yml`) builds and tests
-  vks-terminal-auth, the toolbox images, the portal plugin and the installer in jobs with a
-  read-only token that log in to no registry: Go, aqua's CLIs and npm's packages run only there.
-  Two publish jobs push what those jobs saved, and run only podman, skopeo, jq, gh and the Carvel
-  tools, each checked by its SHA-256: they do not run the installer. The workflow grants nothing
-  by default; each job names what it may do.
+  the portal plugin and the installer in jobs with a read-only token that log in to no registry: Go
+  and npm's packages run only there. One publish job pushes what those jobs saved, and runs only
+  jq, gh and the Carvel tools, each checked by its SHA-256: it does not run the installer. The
+  workflow grants nothing by default; each job names what it may do.
+- **A release builds no toolbox image.** It publishes the plugin with the digests in
+  `toolbox-images.json`, after checking that the registry has each image under its digest. Whoever
+  can change that file in `main` chooses the images every user's toolbox runs: review a change to
+  it as a change to code.
 - **A build job can still change what it builds.** Its read-only token keeps a compromised
-  dependency from publishing anything itself, not from altering the image or zip that the publish
-  jobs then push: pinned and checksummed downloads are what guard that.
+  dependency from publishing anything itself, not from altering the zip or installer that the
+  publish job then pushes: pinned and checksummed downloads are what guard that.
 - **npm runs no install scripts** (`portal/.npmrc`), and a release installs from
   `package-lock.json` without a cache.
 - **The installer builds offline** (`--network none`), in a Go image pinned by digest, from Go's
@@ -149,10 +157,11 @@ noble-security pockets, so every rebuild picks up Ubuntu's security fixes.
 - **A release can wait for a person.** Its first job runs in the GitHub environment `release`: with
   a required reviewer set there, nothing builds until they approve the run.
 - **GitHub Actions are pinned by commit**, and the Carvel tools by checksum.
-- **Provenance.** The publish jobs attest what they publish, the images and the GitHub release's
-  files, with GitHub's build provenance: `gh attestation verify oci://IMAGE@DIGEST --repo
-  b-team-hq/vks-terminal-vcfa` (or `gh attestation verify FILE --repo …`) shows that this
-  repository's release workflow published it.
+- **Provenance.** The publish job attests the GitHub release's files with GitHub's build
+  provenance: `gh attestation verify FILE --repo b-team-hq/vks-terminal-vcfa` shows that this
+  repository's release workflow published it. The toolbox images up to toolbox 0.13.1 were built
+  and attested here (`gh attestation verify oci://IMAGE@DIGEST --repo
+  b-team-hq/vks-terminal-vcfa`); later ones are attested by vks-terminal-toolbox's releases.
 - **The installers are not signed** with an Apple or a Microsoft certificate, so macOS and Windows
   do not vouch for them: the attestation above is what does, for example
   `gh attestation verify install-vks-terminal-vcfa_Linux_x86_64 --repo b-team-hq/vks-terminal-vcfa`
@@ -160,12 +169,12 @@ noble-security pockets, so every rebuild picks up Ubuntu's security fixes.
 - **The add-on catalog is fetched by its tag `stable`.** VKS refuses changes to an
   AddonRepository in use, so a Supervisor's registration names the tag, not a digest. Whoever can
   push to the catalog's repository on ghcr.io can change what every Supervisor that uses it deploys
-  on its clusters, through kapp-controller. That is the publish jobs and the repository's owners:
+  on its clusters, through kapp-controller. That is the publish job and the repository's owners:
   keep both few.
 
 ## Scanning the image
 
-Scanners see the Ubuntu packages because `image/os/dpkg-status` writes, from Chisel's manifest, one
+Scanners see the Ubuntu packages because vks-terminal-toolbox's `image/os/dpkg-status` writes, from Chisel's manifest, one
 dpkg record per package in `/var/lib/dpkg/status.d/` (with the package's `Source`, which Ubuntu's
 security data is keyed on), plus a `PACKAGE.md5sums` listing its files, as distroless images do.
 Without the file lists, Grype matched binaries such as `/usr/bin/jq` and `gzip` against upstream
@@ -191,7 +200,7 @@ vulnerabilities that Ubuntu has patched.
 
   | Part | Licences | Where the image carries them |
   | --- | --- | --- |
-  | The CLIs | Apache 2.0, except yq (MIT) | Each project's licence and notice files, in `/usr/share/doc/<cli>/`. [`image/licenses/update`](../image/licenses/update) takes them from each project's source at the version the image carries; CI checks them, and the build stops at a CLI without them. |
+  | The CLIs | Apache 2.0, except yq (MIT) | Each project's licence and notice files, in `/usr/share/doc/<cli>/`. [`image/licenses/update`](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/image/licenses/update), in vks-terminal-toolbox, takes them from each project's source at the version the image carries; CI checks them, and the build stops at a CLI without them. |
   | The Ubuntu packages | GPL, LGPL, BSD, MIT and others | Each package's `copyright` file, in `/usr/share/doc/<package>/`, which Canonical's slice definitions always include. The source of each is in Ubuntu's archive, by the source package and version in its dpkg record. |
 
   The CLIs are their projects' release binaries. Like those releases, the image carries each

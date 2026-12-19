@@ -148,12 +148,22 @@ with git. There is no download yet.
 
 ## Versions
 
-VKS Terminal has one version, in [VERSION](VERSION). Every part carries it: the portal plugin, the
-add-on, the toolbox images and the vks-terminal-auth inside them. The plugin asks for the images of
-its own version: plugin 0.7.0 runs `vks-terminal:<Kubernetes minor>-0.7.0`, such as
-`vks-terminal:1.36-0.7.0`, from the repository the cluster's add-on names. What the plugin and an
-image expect of each other can change between versions ([the contract](docs/architecture.md#what-the-page-and-the-image-expect-of-each-other));
-within one version it never does.
+VKS Terminal has one version, in [VERSION](VERSION). Every part in this repository carries it: the
+portal plugin, the add-on and the installer.
+
+The toolbox images, and the vks-terminal-auth inside them, have a version of their own:
+[vks-terminal-toolbox](https://github.com/b-team-hq/vks-terminal-toolbox) builds, tests and publishes them.
+[toolbox-images.json](toolbox-images.json) pins the ones this version of VKS Terminal starts: the
+toolbox's version, and the digest of the image for each Kubernetes minor version. The plugin is
+built with those digests and starts an image only by its digest, from the repository the cluster's
+add-on names: `vks-terminal@sha256:...`, never a tag. What the plugin and an image expect of each
+other can change between versions ([the contract](docs/architecture.md#what-the-page-and-the-image-expect-of-each-other)),
+so a version of VKS Terminal runs only the images it pins.
+
+To move to a newer toolbox, change `toolbox-images.json` in a pull request, to the version and the
+digests that toolbox's release names. CI checks that the registry has each image under its digest,
+and the page's tests run against the plugin built with them. Users get the new images with the next
+release of VKS Terminal.
 
 `portal/package.json`, `portal/package-lock.json` and `portal/public/manifest.json` repeat the
 version, and the portal's build refuses to run if they differ from `VERSION`.
@@ -193,8 +203,9 @@ Nothing recreates a toolbox without its user's click.
 ## Release a version
 
 A release is one tag, `v<version>`, on a commit in `main`. GitHub Actions builds, tests and
-publishes every part to `ghcr.io/<owner>/vks-terminal/`, and makes the GitHub release last. A
-version is released once.
+publishes every part in this repository to `ghcr.io/<owner>/vks-terminal/`, and makes the GitHub
+release last. A version is released once. The toolbox images are released on their own, from
+vks-terminal-toolbox, before the version of VKS Terminal that pins them.
 
 1. In a pull request, raise the version, with `version` set to it (such as `version=1.2.3`):
 
@@ -213,14 +224,14 @@ version is released once.
    git push origin "v$version"
    ```
 
-4. Watch the **Release** workflow. In order, it publishes:
+4. Watch the **Release** workflow. It first checks that the registry has every toolbox image
+   `toolbox-images.json` pins, under the digest the file names. Then, in order, it publishes:
 
    | Step | What |
    | --- | --- |
-   | 1 | `vks-terminal-auth:<version>`, checked and built |
-   | 2 | The toolbox images `vks-terminal:<minor>-<version>`, each built with its own build of vks-terminal-auth from the same commit (the build is reproducible, so it is the same binary as step 1's), and tested |
-   | 3 | The add-on, into the catalog, once every image has passed and the plugin has built |
-   | 4 | The GitHub release: the plugin zip, the installer `install-vks-terminal-vcfa` for each system (each of that version, so that it downloads that release's files), `supervisor-service.yaml`, `addonrepository.yaml`, vks-terminal-auth's archive and `SHA256SUMS` |
+   | 1 | The add-on, into the catalog, once the plugin has built |
+   | 2 | The release bundle for a private registry, which lists the pinned toolbox images, vks-terminal-auth and the catalog by digest |
+   | 3 | The GitHub release: the plugin zip, the installer `install-vks-terminal-vcfa` for each system (each of that version, so that it downloads that release's files), `supervisor-service.yaml`, `addonrepository.yaml` and `SHA256SUMS` |
 
    If a run fails for a reason outside the code, such as a registry outage, run it again with
    **Re-run failed jobs**. A fault in the code needs a new version: fix it, and release the next.
@@ -233,10 +244,11 @@ request changes; merge once **CI result** is green.
 | Part | What it is | Build | Test |
 | --- | --- | --- | --- |
 | [addon/](addon/README.md) | The vks-terminal VKS add-on, which turns VKS Terminal on for a cluster | `make render DOMAIN=… PULL=…` | CI releases it into a throwaway registry |
-| [auth/](auth/README.md) | vks-terminal-auth, which gives kubectl the user's identity | `make` | `make check` |
-| [image/](image/README.md) | The toolbox images, one per Kubernetes minor version | `make` | `make test` |
 | [installer/](installer/README.md) | `install-vks-terminal-vcfa`, in Go: one file for each system, with `addon` for a vSphere administrator and `plugin` for a provider administrator | `make build` | `make check test-build` (the unit tests, and this machine's build; a whole install needs a lab) |
 | [portal/](portal/README.md) | The VKS Terminal page, a VCF Automation portal plugin | `npm ci && npm run build` | Install it on a test VCF |
+
+The toolbox images, one per Kubernetes minor version, and vks-terminal-auth, which gives kubectl the
+user's identity, are in [vks-terminal-toolbox](https://github.com/b-team-hq/vks-terminal-toolbox).
 
 ## Learn more
 
@@ -244,5 +256,5 @@ request changes; merge once **CI result** is green.
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | How a terminal works, from the click to a shell that acts as the user |
 | [docs/security.md](docs/security.md) | What VKS Terminal trusts and holds, and what it does not protect against |
-| [docs/toolbox.md](docs/toolbox.md) | The tools in a toolbox, their versions, and why there is no vcf CLI |
+| [toolbox.md](https://github.com/b-team-hq/vks-terminal-toolbox/blob/main/docs/toolbox.md), in vks-terminal-toolbox | The tools in a toolbox, their versions, and why there is no vcf CLI |
 | [docs/air-gap.md](docs/air-gap.md) | Copying a release to a private registry with imgpkg, and installing from it |

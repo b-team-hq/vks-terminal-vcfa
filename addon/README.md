@@ -161,7 +161,7 @@ the new bindings first and deletes the bindings that are no longer needed after 
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `rbac.bindings` | `[]` | `{group, clusterRole[, namespace]}` entries. The entries without `namespace` make one ClusterRoleBinding `vks-terminal:<cluster role>` per cluster role, and the entries with it one RoleBinding `vks-terminal:<cluster role>` per cluster role in each namespace (which must exist). Each binding lists every group given its role there, exactly as written, once. No group name is part of a binding's name, so two groups can never share or overwrite a binding. Kubernetes' own `system:` groups are refused: `system:authenticated`, for one, is every user and service account of the cluster. Bind `cluster-admin` only to a group whose members you would make cluster administrators. |
-| `toolbox.imageRepository` | `<PULL>/vks-terminal/vks-terminal` | The toolbox images ([../image](../image/README.md)) |
+| `toolbox.imageRepository` | `<PULL>/vks-terminal/vks-terminal` | The toolbox images ([vks-terminal-toolbox](https://github.com/b-team-hq/vks-terminal-toolbox)) |
 | `toolbox.idleHours` | `8` | Hours after which a user's toolbox pod ends by itself when nobody is connected to it and nothing runs in it. Its files go with it; opening the terminal makes a new one. `0`: never. |
 | `toolbox.busyHours` | `24` | Hours after which a toolbox pod still running something (a job, a forgotten `k9s` or `watch`) ends by itself, counted from when anyone was last connected. `0`: never. |
 
