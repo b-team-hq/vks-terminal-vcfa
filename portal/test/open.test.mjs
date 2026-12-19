@@ -95,6 +95,38 @@ test('a toolbox whose install failed shows the end of its log, and gets no sessi
   assert.deepEqual(s.ran, []);
 });
 
+test('a toolbox image from before the contract had a number opens, as 0.13.1 does', async (t) => {
+  const s = await portal(t);
+  s.log = 'vks-terminal: ready\n';
+  const page = await s.open();
+  await signedIn(s, page);
+});
+
+test('a toolbox image of contract 1 opens, with a line of standard error before the contract too', async (t) => {
+  let s = await portal(t);
+  s.log = 'vks-terminal: contract 1\nvks-terminal: ready\n';
+  await signedIn(s, await s.open());
+  s = await portal(t);
+  s.log = 'a warning on standard error\nvks-terminal: contract 1\nvks-terminal: ready\n';
+  await signedIn(s, await s.open());
+});
+
+test('a toolbox image of a newer contract than the page knows says so, and gets no session', async (t) => {
+  const s = await portal(t);
+  s.log = 'vks-terminal: contract 2\nvks-terminal: ready\n';
+  const page = await openFails(
+    s,
+    'The toolbox image keeps toolbox contract 2, which is newer than this version of VKS Terminal (9.9.9) knows',
+  );
+  await says(page, 'Ask whoever manages VKS Terminal to upgrade it');
+  assert.ok(s.pod, 'the pod stays');
+  assert.deepEqual(s.ran, []);
+  // Opening it again reads the same log: still no session.
+  await button(page, 'Reconnect').click();
+  await until(() => button(page, 'Reconnect').isEnabled(), 'Reconnect offered again');
+  assert.equal(s.session, undefined, 'no session given');
+});
+
 test("a pod under the user's toolbox name that is someone else's is left alone", async (t) => {
   const s = await portal(t);
   await s.open();
