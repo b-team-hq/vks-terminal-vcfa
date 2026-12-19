@@ -36,6 +36,23 @@ and every cluster moves.
 For your own registry, [release](#release-it-by-hand) to it. Then `make supervisor` with the same
 `DOMAIN` and `PULL` makes both ways' files in `dist`, and `addon --files dist` uses them.
 
+### A Supervisor with a DNS name and a certificate of its own
+
+`addon` signs in to the Supervisor at the address vCenter has for its API endpoint. Where the
+endpoint was given a DNS name and a certificate for that name alone, as one from a public CA is (it
+signs none for a private address), no CA verifies the certificate at the address, and `addon` stops
+before it signs in, naming what the certificate is for. Say where to reach the endpoint:
+
+```
+install-vks-terminal-vcfa addon --supervisor-address supervisor.example.com
+```
+
+`--supervisor-ca FILE` names the CA that signs that certificate, as PEM, if it is neither
+`--ca`'s, nor one this machine trusts, nor in vCenter's CA list; the endpoint is then verified by
+that CA alone. Both options are for one Supervisor and for one run: `--status` and `--remove` take
+them too, and with more than one Supervisor in vCenter, `--supervisor` as well. They change
+nothing on the Supervisor, in vCenter or in the clusters.
+
 ## Status and remove
 
 `addon --status` changes nothing. It writes to standard output, for each Supervisor:

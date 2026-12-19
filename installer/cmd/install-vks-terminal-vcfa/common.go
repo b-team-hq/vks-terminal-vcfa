@@ -76,12 +76,13 @@ func value(args []string, i *int) (string, error) {
 	return args[*i], nil
 }
 
-// certificates is the certificates in the file --ca names; it fails if the file has none.
-func certificates(file string) ([]*x509.Certificate, error) {
+// certificates is the certificates in the file an option (--ca, say) names; it fails if the file
+// has none.
+func certificates(option, file string) ([]*x509.Certificate, error) {
 	text, _ := os.ReadFile(file)
 	cas := trust.Certificates(text)
 	if len(cas) == 0 {
-		return nil, fmt.Errorf("--ca %s is not a PEM certificate file", file)
+		return nil, fmt.Errorf("%s %s is not a PEM certificate file", option, file)
 	}
 	return cas, nil
 }

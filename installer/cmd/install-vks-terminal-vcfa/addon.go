@@ -57,6 +57,14 @@ const addonUsage = `usage: install-vks-terminal-vcfa addon [options] [--every-cl
                         or a remove is for one Supervisor; --status shows every one
   --ca FILE             the PEM CA that signs vCenter's certificate (default: this machine's CAs,
                         or vCenter's own root CA once you have checked its fingerprint)
+  --supervisor-address NAME
+                        the name at which to reach the Supervisor's API endpoint, where its
+                        certificate is for a DNS name alone, as one from a public CA is (default:
+                        the endpoint's address as vCenter has it). It is one Supervisor's: where
+                        vCenter has more than one, pass --supervisor too
+  --supervisor-ca FILE  the PEM CA that signs the certificate of the Supervisor's API endpoint,
+                        which is then verified by it alone (default: --ca or this machine's CAs,
+                        or else the CA in vCenter's CA list that signs it)
   --resolve HOST:443:IP connect to IP for HOST, for a name this machine cannot resolve
   --files DIR           supervisor-service.yaml or addonrepository.yaml from DIR (default: this
                         release's, checked against its SHA256SUMS)
@@ -74,6 +82,7 @@ const (
 
 var (
 	hostName      = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?$`)
+	dnsName       = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
 	namespaceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	ghcr          = regexp.MustCompile(`ghcr[.]io/[a-z0-9]([-a-z0-9]*[a-z0-9])?/`)
 )
@@ -87,8 +96,12 @@ type addonOptions struct {
 	resolves, enables         []string
 	yes, keepService          bool
 
-	// cas is the certificates in the file --ca names.
-	cas []*x509.Certificate
+	// Where the Supervisor's API endpoint is reached, if not where vCenter says, and the file of
+	// the CAs that verify it there, if they are its own.
+	supervisorAddress, supervisorCA string
+
+	// cas is the certificates in the file --ca names, and supervisorCAs those in --supervisor-ca's.
+	cas, supervisorCAs []*x509.Certificate
 }
 
 // parseAddon reads addon's command line. Its error is errHelp, errUsage, or what is wrong with it.
@@ -101,6 +114,10 @@ func parseAddon(args []string) (*addonOptions, error) {
 			into = &o.vcenter
 		case "--supervisor":
 			into = &o.supervisor
+		case "--supervisor-address":
+			into = &o.supervisorAddress
+		case "--supervisor-ca":
+			into = &o.supervisorCA
 		case "--user":
 			into = &o.user
 		case "--ca":
@@ -215,6 +232,9 @@ func (a *addon) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if a.o.supervisorAddress != "" && len(chosen) > 1 {
+		return fmt.Errorf("--supervisor-address is one Supervisor's address, and vCenter has %d: pass --supervisor NAME", len(chosen))
+	}
 	if a.o.mode == "remove" && len(chosen) > 1 {
 		if chosen, err = a.withAddon(ctx, chosen); err != nil {
 			return err
@@ -311,7 +331,16 @@ func (a *addon) check() error {
 	}
 	if o.ca != "" {
 		var err error
-		if o.cas, err = certificates(o.ca); err != nil {
+		if o.cas, err = certificates("--ca", o.ca); err != nil {
+			return err
+		}
+	}
+	if o.supervisorAddress != "" && !hostName.MatchString(o.supervisorAddress) {
+		return errors.New("--supervisor-address takes the host name at which the Supervisor's API endpoint is reached, e.g. supervisor.example.com")
+	}
+	if o.supervisorCA != "" {
+		var err error
+		if o.supervisorCAs, err = certificates("--supervisor-ca", o.supervisorCA); err != nil {
 			return err
 		}
 	}
@@ -648,39 +677,16 @@ func (a *addon) connect(ctx context.Context, s supervisor) error {
 		return errSaid
 	}
 	summary, _ := doc.Parse(body)
-	a.sv = doc.Text(doc.At(summary, "APIEndpoint"))
+	endpoint := doc.Text(doc.At(summary, "APIEndpoint"))
+	if a.sv = endpoint; a.o.supervisorAddress != "" {
+		a.sv = a.o.supervisorAddress
+	}
 	if !hostName.MatchString(a.sv) {
 		return fmt.Errorf("vCenter gives no address for Supervisor %s", s.name)
 	}
-	address := "https://" + a.sv + "/"
-	config := trust.System()
-	switch {
-	case a.o.cas != nil && a.verifies(ctx, address, trust.Only(a.o.cas)):
-		config = trust.Only(a.o.cas)
-	case a.o.cas != nil || !a.verifies(ctx, address, config):
-		// The CA in vCenter's CA list that signs it: vCenter is trusted by now. With --ca, the
-		// machine's own CAs are not asked: the Supervisor is trusted by that CA, or by the one
-		// vCenter, which that CA vouches for, names for it.
-		sent, err := a.sent(ctx, a.sv)
-		if err != nil {
-			return err
-		}
-		list, err := a.caList(ctx, a.vcTrust)
-		if err != nil {
-			return err
-		}
-		root := trust.Signer(sent, list)
-		if root == nil {
-			return fmt.Errorf("no CA in vCenter's CA list signs the certificate of Supervisor %s (%s): pass the CA with --ca FILE", s.name, a.sv)
-		}
-		config = trust.Only([]*x509.Certificate{root})
-		if !a.verifies(ctx, address, config) {
-			return fmt.Errorf("the certificate of Supervisor %s (%s) does not verify with vCenter's CA", s.name, a.sv)
-		}
-		if a.o.cas != nil && !a.named[s.id] {
-			a.con.Note("Supervisor %s (%s) is not signed by the CA in --ca: trusting it by the CA in vCenter's CA list that signs it, %s (SHA-256 %s)",
-				s.name, a.sv, trust.Subject(root), trust.Fingerprint(root))
-		}
+	config, err := a.trusted(ctx, s)
+	if err != nil {
+		return err
 	}
 	a.svc = a.dialer.Client(config, callTime)
 	got := call(ctx, a.svc, http.MethodPost, "https://"+a.sv+"/wcp/login",
@@ -699,9 +705,96 @@ func (a *addon) connect(ctx context.Context, s supervisor) error {
 			a.named = map[string]bool{}
 		}
 		a.named[s.id] = true
-		a.con.Note("Supervisor %s (%s), API endpoint %s", s.name, s.id, a.sv)
+		if a.sv != endpoint {
+			a.con.Note("Supervisor %s (%s), API endpoint %s (--supervisor-address), not %s as vCenter has it", s.name, s.id, a.sv, endpoint)
+		} else {
+			a.con.Note("Supervisor %s (%s), API endpoint %s", s.name, s.id, a.sv)
+		}
 	}
 	return nil
+}
+
+// trusted settles what verifies the certificate of the Supervisor's API endpoint, at a.sv:
+//
+//   - with --supervisor-ca, its CAs alone;
+//   - else the CA of --ca, or without --ca this machine's CAs;
+//   - else the CA in vCenter's CA list that signs it: vCenter is trusted by now. With --ca, the
+//     machine's own CAs are not asked: the Supervisor is trusted by that CA, or by the one
+//     vCenter, which that CA vouches for, names for it.
+//
+// A certificate that is not for the address verifies with no CA: that is said first, with the
+// names it is for, as a Supervisor with a certificate for a DNS name alone is reached by that name
+// (--supervisor-address).
+func (a *addon) trusted(ctx context.Context, s supervisor) (*tls.Config, error) {
+	address := "https://" + a.sv + "/"
+	var config *tls.Config
+	switch {
+	case a.o.supervisorCAs != nil:
+		config = trust.Only(a.o.supervisorCAs)
+	case a.o.cas != nil:
+		config = trust.Only(a.o.cas)
+	default:
+		config = trust.System()
+	}
+	if a.verifies(ctx, address, config) {
+		return config, nil
+	}
+	sent, err := a.sent(ctx, a.sv)
+	if err != nil {
+		return nil, err
+	}
+	if names, other := notFor(sent, a.sv); other {
+		is := "is not for " + a.sv
+		if len(names) > 0 {
+			is = "is for " + strings.Join(names, ", ") + ", not for " + a.sv
+		}
+		if a.o.supervisorAddress != "" {
+			return nil, fmt.Errorf("the certificate of Supervisor %s %s (--supervisor-address)", s.name, is)
+		}
+		return nil, fmt.Errorf("the certificate of Supervisor %s %s, the address vCenter has for it: "+
+			"pass the name your Supervisor's API endpoint has with --supervisor-address NAME", s.name, is)
+	}
+	if a.o.supervisorCAs != nil {
+		return nil, fmt.Errorf("the certificate of Supervisor %s (%s) does not verify with the CA in --supervisor-ca", s.name, a.sv)
+	}
+	list, err := a.caList(ctx, a.vcTrust)
+	if err != nil {
+		return nil, err
+	}
+	root := trust.Signer(sent, list)
+	if root == nil {
+		return nil, fmt.Errorf("no CA in vCenter's CA list signs the certificate of Supervisor %s (%s): pass its CA with --supervisor-ca FILE", s.name, a.sv)
+	}
+	config = trust.Only([]*x509.Certificate{root})
+	if !a.verifies(ctx, address, config) {
+		return nil, fmt.Errorf("the certificate of Supervisor %s (%s) does not verify with vCenter's CA", s.name, a.sv)
+	}
+	if a.o.cas != nil && !a.named[s.id] {
+		a.con.Note("Supervisor %s (%s) is not signed by the CA in --ca: trusting it by the CA in vCenter's CA list that signs it, %s (SHA-256 %s)",
+			s.name, a.sv, trust.Subject(root), trust.Fingerprint(root))
+	}
+	return config, nil
+}
+
+// notFor is whether the certificate a server sent is for another address than host, the one it
+// was reached at (other), and then the DNS names it is for, three at most. What a server sends
+// before it is verified is anybody's: the names are shown so that an administrator sees their
+// Supervisor's name among them or does not, and a server reached by a name is verified like any
+// other.
+func notFor(sent []*x509.Certificate, host string) (names []string, other bool) {
+	if len(sent) == 0 {
+		return nil, false
+	}
+	name, _, _ := strings.Cut(host, ":")
+	if sent[0].VerifyHostname(name) == nil {
+		return nil, false
+	}
+	for _, n := range sent[0].DNSNames {
+		if dnsName.MatchString(n) && len(names) < 3 {
+			names = append(names, n)
+		}
+	}
+	return names, true
 }
 
 // What an AddonRepository says it offers, as VKS reads it.

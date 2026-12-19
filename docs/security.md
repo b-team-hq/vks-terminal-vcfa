@@ -77,7 +77,11 @@ It verifies every TLS connection, and downloads only over HTTPS, redirects inclu
 through the proxy that `HTTPS_PROXY` names, if one is set and `NO_PROXY` does not except the host;
 what it verifies is the same. With `--ca`, it trusts that CA only, and not the machine's CAs; for
 the Supervisor, `addon` then takes that CA or, if it does not sign the Supervisor's certificate,
-the CA in vCenter's own CA list that does, and names it before it signs in there. Without `--ca`:
+the CA in vCenter's own CA list that does, and names it before it signs in there. With
+`--supervisor-ca`, the Supervisor is verified by that CA alone, at the address vCenter has for it
+or at the name `--supervisor-address` gives
+([when](../addon/README.md#a-supervisor-with-a-dns-name-and-a-certificate-of-its-own)). Without
+`--ca`:
 
 - `plugin` takes the root CA VCF Automation sends, which toolbox pods then trust too. If VCF
   Automation sends none and the machine trusts its certificate, that is taken for a public CA, and
