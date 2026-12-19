@@ -69,6 +69,11 @@ func TestRun(t *testing.T) {
 			"install-vks-terminal-vcfa: --registry must look like registry.example.com[:port][/path], in lower case\n"},
 		{"addon --status --vcenter vc.example.com --user a:b", 1, "", "install-vks-terminal-vcfa: unexpected characters in the user name\n"},
 		{"addon --status --vcenter vc.example.com --ca /nowhere/ca.pem", 1, "", "install-vks-terminal-vcfa: --ca /nowhere/ca.pem is not a PEM certificate file\n"},
+		{"addon --status --vcenter vc.example.com --supervisor-ca /nowhere/ca.pem", 1, "",
+			"install-vks-terminal-vcfa: --supervisor-ca /nowhere/ca.pem is not a PEM certificate file\n"},
+		{"addon --status --vcenter vc.example.com --supervisor-address https://supervisor.example.com/", 1, "",
+			"install-vks-terminal-vcfa: --supervisor-address takes the host name at which the Supervisor's API endpoint is reached, e.g. supervisor.example.com\n"},
+		{"addon --status --supervisor-address", 1, "", "install-vks-terminal-vcfa: --supervisor-address needs a value\n"},
 		// The default way says which it is, and a build of no release has no files of its own.
 		{"addon --vcenter vc.example.com --user u", 1, "",
 			"==> Installing VKS Terminal's add-on for every cluster (--per-namespace is the other way; --status and --remove do the rest; --help lists every option)\n" +

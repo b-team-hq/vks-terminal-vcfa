@@ -14,6 +14,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -523,6 +524,46 @@ func TestReviewProvisioningCluster(t *testing.T) {
 	inv.clusters[0].deleting = true
 	if diff := a.differences(supervisor{"s1", "East"}, inv, "", ""); len(diff) != 0 {
 		t.Errorf("a cluster that is being deleted: the differences are %q, want none", diff)
+	}
+}
+
+// A certificate for other names than the address it was sent from is told from one that is for
+// it and has another CA: only the first is helped by --supervisor-address.
+func TestNotFor(t *testing.T) {
+	srv := httptest.NewTLSServer(nil) // for its certificate, which is for 127.0.0.1, ::1, example.com and *.example.com
+	defer srv.Close()
+	sent := []*x509.Certificate{srv.Certificate()}
+	for _, c := range []struct {
+		host  string
+		other bool
+	}{
+		{"127.0.0.1", false},
+		{"127.0.0.1:6443", false},
+		{"example.com", false},
+		{"192.0.2.10", true},
+		{"192.0.2.10:443", true},
+		{"supervisor.example.net", true},
+	} {
+		names, other := notFor(sent, c.host)
+		if other != c.other {
+			t.Errorf("reached at %s: for another address is %v, want %v", c.host, other, c.other)
+		}
+		if want := "example.com"; c.other && strings.Join(names, " ") != want {
+			t.Errorf("reached at %s: the names it is for are %q, want %q", c.host, names, want)
+		}
+		if !c.other && names != nil {
+			t.Errorf("reached at %s: it names %q for a certificate that is for the address", c.host, names)
+		}
+	}
+	// Names that are no host names (a wildcard, or text for the terminal) are not passed on, and
+	// no more than three are.
+	many := *srv.Certificate()
+	many.DNSNames = []string{"*.example.com", "a.example.com", "x\x1b[31m", "b.example.com", "c.example.com", "d.example.com"}
+	if names, other := notFor([]*x509.Certificate{&many}, "192.0.2.10"); !other || strings.Join(names, " ") != "a.example.com b.example.com c.example.com" {
+		t.Errorf("the names passed on are %q (another address: %v)", names, other)
+	}
+	if names, other := notFor(nil, "192.0.2.10"); other || names != nil {
+		t.Errorf("no certificate sent: %q, %v", names, other)
 	}
 }
 
